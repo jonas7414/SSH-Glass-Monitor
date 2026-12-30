@@ -1,9 +1,9 @@
 {
   "id": "io.github.oxide-hud",
   "name": "SSH Glass Monitor",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "license": "MIT",
-  "description": "Open SSH Glass Settings to select a connected Linux host, disk and opacity. Uses a separate Windows OpenSSH connection.",
+  "description": "Open SSH Glass Settings to select a connected Linux host, poll interval, disk and opacity. Uses a separate Windows OpenSSH connection.",
   "engines": {
     "oxideterm": "=2.7.0-beta.2"
   },

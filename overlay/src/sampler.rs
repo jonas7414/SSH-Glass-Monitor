@@ -3,6 +3,8 @@ use std::process::{Child, Command, Stdio};
 pub struct Worker {
     child: Child,
     config: Value,
+    poll: PollInterval,
+    changes: mpsc::Sender<PollInterval>,
     last: Instant,
     heartbeats: mpsc::Receiver<()>,
 }
@@ -39,10 +41,12 @@ pub fn sync(shared: &Shared, workers: &mut HashMap<Key, Worker>, tree: &Value, c
         if !matches(node, c) {
             return false;
         }
-        // A mount change only selects a row from the current sample.
+        // Disk selection and timing are local to the existing monitor.
         let mut transport = c.clone();
-        transport.as_object_mut().unwrap().remove("mount");
-        configs.insert(k.clone(), transport);
+        let fields = transport.as_object_mut().unwrap();
+        fields.remove("mount");
+        fields.remove("pollSeconds");
+        configs.insert(k.clone(), (transport, PollInterval::for_host(c)));
         true
     });
     let mut visible = HashSet::new();
@@ -60,69 +64,114 @@ pub fn sync(shared: &Shared, workers: &mut HashMap<Key, Worker>, tree: &Value, c
     // Visibility gates new logins, including retries. Keep an existing sampler
     // across tab switches only while this exact configured session stays active.
     workers.retain(|key, w| {
-        if configs.get(key) != Some(&w.config) {
+        let Some((transport, poll)) = configs.get(key) else {
             return false;
+        };
+        if transport != &w.config {
+            return false;
+        }
+        if *poll != w.poll {
+            if w.changes.send(*poll).is_err() {
+                return false;
+            }
+            w.poll = *poll;
+            w.last = Instant::now();
         }
         while w.heartbeats.try_recv().is_ok() {
             w.last = Instant::now()
         }
-        w.last.elapsed() < Duration::from_secs(16)
+        w.last.elapsed() < w.poll.worker_timeout()
     });
     for key in visible {
         if workers.contains_key(&key) {
             continue;
         }
-        if let Ok(w) = spawn(shared.clone(), key.clone(), configs.remove(&key).unwrap()) {
+        let (transport, poll) = configs.remove(&key).unwrap();
+        if let Ok(w) = spawn(shared.clone(), key.clone(), transport, poll) {
             workers.insert(key, w);
         }
     }
 }
-fn spawn(shared: Shared, key: Key, cfg: Value) -> io::Result<Worker> {
+fn spawn(shared: Shared, key: Key, cfg: Value, poll: PollInterval) -> io::Result<Worker> {
     let mut child = ssh(&cfg)?
         .arg(include_str!("sample.sh").replace("\r\n", "\n"))
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
+    let mut input = child.stdin.take().unwrap();
     let mut stream = io::BufReader::new(child.stdout.take().unwrap());
-
+    let (changes, updates) = mpsc::channel();
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
+        let mut interval = poll;
+        let mut first = true;
         let mut lines = Vec::new();
         let mut buf = Vec::new();
         loop {
-            buf.clear();
-            if !matches!(
-                stream.by_ref().take(4097).read_until(b'\n', &mut buf),
-                Ok(1..=4096)
-            ) {
+            // A blank line triggers one sample on our dedicated SSH connection.
+            // Never send a path, a setting, or any input to the user's terminal.
+            let sent = Instant::now();
+            if input.write_all(b"\n").is_err() {
                 break;
             }
-            let text = String::from_utf8_lossy(&buf);
-            let text = text.trim_end_matches(['\r', '\n']);
-            if text != "END" {
-                if lines.len() >= 256 {
+            lines.clear();
+            loop {
+                buf.clear();
+                if !matches!(
+                    stream.by_ref().take(4097).read_until(b'\n', &mut buf),
+                    Ok(1..=4096)
+                ) {
+                    return;
+                }
+                let text = String::from_utf8_lossy(&buf);
+                let text = text.trim_end_matches(['\r', '\n']);
+                if text == "END" {
                     break;
                 }
+                if lines.len() >= 256 {
+                    return;
+                }
                 lines.push(text.to_owned());
-                continue;
             }
-            let mut s = shared.lock().unwrap();
-            if !s.targets.values().any(|k| k == &key) {
-                break;
+            {
+                let mut s = shared.lock().unwrap();
+                if !s.targets.values().any(|k| k == &key)
+                    || matches!(tx.try_send(()), Err(mpsc::TrySendError::Disconnected(_)))
+                {
+                    break;
+                }
+                s.stats
+                    .entry(key.clone())
+                    .or_default()
+                    .update(&lines, interval);
             }
-            // Ignore late output from a worker replaced during a config change.
-            if let Err(mpsc::TrySendError::Disconnected(_)) = tx.try_send(()) {
-                break;
+            // The first reading only establishes a baseline for rates. Get the
+            // first usable point promptly, even on a 60-second profile.
+            let mut next = if first {
+                first = false;
+                Instant::now() + Duration::from_secs(1)
+            } else {
+                sent + interval.period()
+            };
+            loop {
+                match updates.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                    Ok(new) => {
+                        interval = new;
+                        // Start the new cadence promptly without a burst.
+                        next = sent + Duration::from_secs(1);
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
             }
-            let series = s.stats.entry(key.clone()).or_default();
-            series.update(&lines);
-            lines.clear();
         }
     });
     Ok(Worker {
         child,
         config: cfg,
+        poll,
+        changes,
         last: Instant::now(),
         heartbeats: rx,
     })
@@ -164,7 +213,6 @@ fn ssh(cfg: &Value) -> io::Result<Command> {
         "-F",
         "none",
         "-T",
-        "-n",
         "-oBatchMode=yes",
         "-oStrictHostKeyChecking=yes",
         "-oUpdateHostKeys=no",

@@ -2,20 +2,22 @@
 
 [English](README.md) · **繁體中文**
 
-用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
+用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、取樣間隔、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-[下載 Windows x64 v0.2.8](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.8/SSH-Glass-0.2.8-Windows-x64.zip)
+[下載 Windows x64 v0.2.9](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.9/SSH-Glass-0.2.9-Windows-x64.zip)
 
 ## 安裝到 OxideTerm 2.7.0-beta.2
 
 1. 確認 Windows OpenSSH Client 能透過金鑰或 SSH Agent 直接登入 Linux，並已在 OpenSSH 的 known_hosts 驗證主機金鑰。插件無法沿用 OxideTerm 儲存的密碼與信任紀錄。
 2. 先停用舊版。在 **Plugin Manager → Installed → Open Directory** 建立 `io.github.oxide-hud` 資料夾，將 Windows ZIP 解壓到裡面，確認第一層就有 `plugin.json`。按 **Refresh**，確認權限並啟用 **SSH Glass Monitor**。
 3. 連線到 Linux SSH 主機。請使用唯一的連線名稱，每個節點開一個終端。首次啟用會自動開啟 **SSH Glass Settings**，之後可從側欄 **SSH Glass → Settings** 進入。beta.2 的一般插件詳情頁無法嵌入動態選單，因此使用插件分頁。
-4. 選 **SSH host**。自動選擇 SSH 金鑰，僅需視情況指定自訂 known_hosts 路徑。按 **Load disks**，選 **Disk**，調整所有主機共用的 **Opacity**（10% 到 100%）。按 **Save & monitor** 後切回終端。每台主機可各自設定，按 **Stop** 可移除該筆設定。
+4. 選 **SSH host**，再設定 **SSH poll interval**（預設 3 秒）。自動選擇 SSH 金鑰，僅需視情況指定自訂 known_hosts 路徑。按 **Load disks**，選 **Disk**，調整所有主機共用的 **Opacity**（10% 到 100%）。按 **Save & monitor** 後切回終端。每台主機可各自設定，按 **Stop** 可移除該筆設定。
 
 **beta.2 匯入限制** — 原版 Linux 測試兩次都能預覽 ZIP，但按 Install 後會停在安裝中，請使用上面的解壓方式。從 0.1.0 升級請重新選主機，新版不讀取舊的 hud.json。
 
 ## 設定頁
+
+在 **Connection** 選擇主機，從 [**SSH poll interval** 下拉選單](evidence/settings-poll.png) 選擇 **1、2、3、5、10、15、30 或 60 秒**，再按 **Save & monitor**。每台主機各自保存間隔，未設定的主機沿用 3 秒。只改間隔時會沿用現有監控連線，圖表歷史也會保留。
 
 **Connection** 和 **Overlay** 在窄視窗會自動排成單欄。**Saved hosts** 每頁顯示 8 台主機。滑鼠移到縮短的名稱或路徑可查看全文。**Connected** 表示 OxideTerm 中有相符的 SSH 工作階段。按 **Stop** 只會移除該主機的監控設定，原有 SSH 連線會保留。
 
@@ -43,7 +45,7 @@
 
 ## 曲線與背景取樣
 
-曲線在本機以 **30 FPS** 為目標平滑捲動，顯示最近 60 秒的趨勢。SSH **每 3 秒取樣一次**。兩次取樣之間只有曲線移動，數字顯示最新實測值。浮窗其他內容不變時，只更新曲線區域。所有浮窗隱藏時，動畫會暫停。
+曲線在本機以 **30 FPS** 為目標平滑捲動，顯示最近 60 秒的趨勢。開始監控時，插件先以約 1 秒的間隔讀取兩次計數器，算出 CPU 使用率與網路速率，再按主機設定取樣。間隔越長，主機負擔越低，圖表中的實測點也越少。兩次取樣之間只有曲線移動，數字顯示最新實測值。浮窗其他內容不變時，只更新曲線區域。所有浮窗隱藏時，動畫會暫停。
 
 切到其他分頁時，浮窗會隱藏，已開始監控的 SSH 工作階段會繼續取樣。切回原分頁時，浮窗會自動恢復。斷線或按 **Stop** 就會停止監控。只有符合設定的分頁在畫面上時，插件才會發起或重試連線。
 
@@ -61,13 +63,13 @@ OxideTerm beta.2 會隱藏已存的金鑰路徑，因此無法使用只存在 Ox
 
 ## 運作方式
 
-Rust 原生插件透過 `sessions.read` 比對工作階段、`ui.write` 建立設定頁，並用 `plugin.settings.write` 保存設定。讀取磁碟會短暫連線。每個可見且已設定的終端會額外建立一條 SSH 連線，每三秒取樣。請維持分頁標題與連線名稱一致。可以關閉 Monitor 面板。
+Rust 原生插件透過 `sessions.read` 比對工作階段、`ui.write` 建立設定頁，並用 `plugin.settings.write` 保存設定。讀取磁碟會短暫連線。插件會為畫面上已設定的終端另開一條 SSH 連線，按各主機設定的間隔取樣。請維持分頁標題與連線名稱一致。可以關閉 Monitor 面板。
 
 主題切換已在原版 Linux beta.2 驗證。浮窗互動測試使用 Wine 下的 Win32 測試視窗，透過 SSH 傳入模擬讀數。原生 Windows 端到端測試尚未完成。
 
 ## 行為與限制
 
-- 每個符合設定的可見 SSH Session 透過 Windows OpenSSH 建立額外連線，執行 src/sample.sh 的固定命令，每 3 秒讀取 /proc 與 df。沒有讀取 OxideTerm 密碼、共用其 SSH 傳輸或向終端輸入指令。只比對上述 OpenSSH 金鑰設定，不支援 ProxyJump、互動密碼、需互動輸入的 MFA 或非 Linux 遠端。額外連線會留下登入紀錄。僅在允許額外連線的主機上使用。
+- 每個符合設定的可見 SSH Session 透過 Windows OpenSSH 建立額外連線，執行 src/sample.sh 的固定命令，按設定的間隔讀取 `/proc` 與 `df`。沒有讀取 OxideTerm 密碼、共用其 SSH 傳輸或向終端輸入指令。只比對上述 OpenSSH 金鑰設定，不支援 ProxyJump、互動密碼、需互動輸入的 MFA 或非 Linux 遠端。額外連線會留下登入紀錄。僅在允許額外連線的主機上使用。
 - 主程式沒有提供 HWND 與分頁的直接對照。依父程序、唯一視窗標題、SSH 節點名稱與設定的端點比對。名稱相同、單一節點有多個終端、分割窗格、隱私遮罩或分頁更名時可能隱藏。請勿把其他分頁改成相同名稱。用節點、連線及終端 ID 分開存放 60 秒歷史。長時間無資料會隱藏。
 - 預設右上角浮層為 282 × 150 實體像素，背景透明可調，把手和磁碟箭頭以外的區域可穿透點擊，不占用終端版面。磁碟顯示根目錄或 df 列出的 /dev 掛載點。網路速率加總非 lo 介面，虛擬網卡可能重複計算。Windows 高 DPI、多螢幕和原生 Windows 主程式整合尚未實測。
 - beta.2 的 hostTools.runExtension 在 Linux 測試中兩次逾時，這一版沒有請求 host_tools.custom.execute。Windows 版本使用系統 OpenSSH，請留意本機程序的作業系統權限。

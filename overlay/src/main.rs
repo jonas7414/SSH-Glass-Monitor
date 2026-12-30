@@ -14,6 +14,8 @@ use disk::Disk;
 mod identity;
 #[cfg(any(windows, test))]
 mod meter;
+mod poll;
+use poll::PollInterval;
 mod sampler;
 mod settings;
 mod theme;
@@ -27,10 +29,19 @@ struct Key {
     connection: String,
     session: String,
 }
+// Keep timing with each point so changing the interval does not reinterpret
+// earlier gaps in this session's chart.
+#[derive(Clone, Copy)]
+struct Sample {
+    time: Instant,
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))] // Only the Windows HUD draws metrics.
+    values: [f64; 4],
+    poll: PollInterval,
+}
 #[derive(Default)]
 struct Series {
     prev: Option<[f64; 5]>,
-    points: VecDeque<(Instant, [f64; 4])>,
+    points: VecDeque<Sample>,
     disks: BTreeMap<String, Disk>,
     mount: String,
     choice: Option<String>,
@@ -53,7 +64,7 @@ impl Series {
             self.choice = Some(mount);
         }
     }
-    fn update(&mut self, lines: &[String]) -> Option<()> {
+    fn update(&mut self, lines: &[String], poll: PollInterval) -> Option<()> {
         let mut a = HashMap::new();
         let mut disks = BTreeMap::new();
         for line in lines {
@@ -87,25 +98,33 @@ impl Series {
         let prev = self.prev.replace([total, idle, rx, tx, t])?;
         let dt = t - prev[4];
         let ticks = total - prev[0];
-        if dt <= 0. || dt > 15. || ticks <= 0. || idle < prev[1] || rx < prev[2] || tx < prev[3] {
+        let expected = self.points.back().map_or(poll, |point| point.poll);
+        if dt <= 0.
+            || dt > expected.counter_gap().as_secs_f64()
+            || ticks <= 0.
+            || idle < prev[1]
+            || rx < prev[2]
+            || tx < prev[3]
+        {
             self.points.clear();
             return None;
         }
         let now = Instant::now();
-        self.points.push_back((
-            now,
-            [
+        self.points.push_back(Sample {
+            time: now,
+            poll,
+            values: [
                 (100. * (1. - (idle - prev[1]) / ticks)).clamp(0., 100.),
                 100. * (1. - free / mem),
                 (rx - prev[2]) / dt,
                 (tx - prev[3]) / dt,
             ],
-        ));
+        });
         // Retain the segment crossing the left edge of the scrolling minute.
         while self
             .points
             .get(1)
-            .is_some_and(|(t, _)| now.duration_since(*t) >= Duration::from_secs(60))
+            .is_some_and(|point| now.duration_since(point.time) >= Duration::from_secs(60))
         {
             self.points.pop_front();
         }
@@ -327,14 +346,17 @@ mod tests {
     }
     fn read(s: &mut Series, c: &str, n: &str, t: &str, m: &str) {
         s.mount = m.into();
-        s.update(&[
-            c.into(),
-            "M 100 25".into(),
-            n.into(),
-            t.into(),
-            "D 84% /backup pool".into(),
-            "D 45% /".into(),
-        ]);
+        s.update(
+            &[
+                c.into(),
+                "M 100 25".into(),
+                n.into(),
+                t.into(),
+                "D 84% /backup pool".into(),
+                "D 45% /".into(),
+            ],
+            PollInterval::default(),
+        );
     }
     #[test]
     fn live_mounts_do_not_reset_samples_or_overwrite_missing_disk() {
@@ -357,6 +379,7 @@ mod tests {
                 "D invalid /fake",
             ]
             .map(String::from),
+            PollInterval::default(),
         );
         assert_eq!(s.disks.len(), 1);
         assert_eq!(s.disk(), ("/", Some(Disk::percent(61))));
@@ -381,18 +404,18 @@ mod tests {
             "D 79% 10000 7500 2000 /backup pool",
         ]
         .map(String::from);
-        series.update(&frame);
+        series.update(&frame, PollInterval::default());
         let capacity = |s: &Series| s.disk().1.unwrap().capacity;
         assert_eq!(capacity(&series).unwrap().available, 2000);
         frame[0] = "C 200 60".into();
         frame[3] = "T 15".into();
         frame[5] = "D 79% 10000 7501 1999 /backup pool".into();
-        series.update(&frame);
+        series.update(&frame, PollInterval::default());
         assert_eq!(capacity(&series).unwrap().available, 1999);
         series.choose("/".into());
         assert_eq!(capacity(&series).unwrap().total, 1024);
         frame[4] = "D 50% - - - /".into();
-        series.update(&frame);
+        series.update(&frame, PollInterval::default());
         assert_eq!(capacity(&series), None);
     }
 
@@ -412,11 +435,35 @@ mod tests {
             "D bad% /backup pool",
         ]
         .map(String::from);
-        series.update(&data);
+        series.update(&data, PollInterval::default());
         assert_eq!(series.disk(), ("/backup pool", None));
         data[6] = "D 0% /backup pool".into();
-        series.update(&data);
+        series.update(&data, PollInterval::default());
         assert_eq!(series.disk(), ("/backup pool", Some(Disk::percent(0))));
+    }
+
+    #[test]
+    fn long_polls_and_live_changes_use_actual_elapsed_time() {
+        let mut series = Series::default();
+        let mut sample = |sec: i32, poll: u64| {
+            let frame = [
+                format!("C {} {}", sec * 100, sec * 40),
+                "M 100 25".into(),
+                format!("N {} {}", sec * 120, sec * 60),
+                format!("T {sec}"),
+            ];
+            series.update(&frame, PollInterval::new(poll).unwrap())?;
+            Some(series.points.back()?.values)
+        };
+        assert_eq!(sample(0, 60), None);
+        let expected = Some([60., 75., 120., 60.]);
+        assert_eq!(sample(1, 60), expected);
+        assert_eq!(sample(62, 60), expected);
+        // Shortening a long wait keeps its valid partial interval.
+        assert_eq!(sample(96, 1), expected);
+        assert_eq!(sample(97, 1), expected);
+        assert_eq!(sample(120, 1), None);
+        assert!(series.points.is_empty());
     }
 
     #[test]
@@ -430,8 +477,8 @@ mod tests {
         read(&mut b, "C 200 70", "N 800 100", "T 15", "/");
         assert_eq!(a.disk(), ("/backup pool", Some(Disk::percent(84))));
         assert_eq!(b.disk(), ("/", Some(Disk::percent(45))));
-        assert_eq!(a.points[0].1[2], 100.);
-        assert_eq!(b.points[0].1, [60., 75., 200., 0.]);
+        assert_eq!(a.points[0].values[2], 100.);
+        assert_eq!(b.points[0].values, [60., 75., 200., 0.]);
         read(&mut a, "C 5 1", "N 1 0", "T 2", "/");
         assert!(a.points.is_empty());
         assert_eq!(b.points.len(), 1);

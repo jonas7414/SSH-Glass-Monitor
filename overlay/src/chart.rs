@@ -1,8 +1,9 @@
 // Draw only the four fixed chart rectangles, in premultiplied BGRA.
 // The clock drives horizontal motion independently of SSH sample arrivals.
+use crate::Sample;
 use std::{collections::VecDeque, time::Instant};
 
-pub type Samples = VecDeque<(Instant, [f64; 4])>;
+pub type Samples = VecDeque<Sample>;
 pub const W: usize = 108;
 const H: usize = 20;
 pub const LEFT: usize = 159;
@@ -10,7 +11,7 @@ pub const TOP: usize = 32;
 const STEP: usize = 22;
 pub const BOTTOM: usize = TOP + 3 * STEP + H;
 const SPAN: f64 = 103.;
-const GAP: f64 = 8.;
+const PIXELS_PER_SEC: f64 = SPAN / 60.;
 
 #[derive(Default)]
 pub struct Chart {
@@ -23,7 +24,7 @@ pub struct Chart {
 impl Chart {
     pub fn set_samples(&mut self, data: Samples) {
         let mut scale = [100., 100., 1., 1.];
-        for (_, values) in &data {
+        for Sample { values, .. } in &data {
             for i in 2..4 {
                 scale[i] = f64::max(scale[i], values[i]);
             }
@@ -38,7 +39,7 @@ impl Chart {
     }
 
     pub fn latest(&self) -> &[f64; 4] {
-        &self.samples.back().unwrap().1
+        &self.samples.back().unwrap().values
     }
 
     pub fn draw(
@@ -64,8 +65,8 @@ impl Chart {
         }
         let palette = self.palette.as_ref().unwrap();
         let mut changed = false;
-        let last = self.samples.back().unwrap().0;
-        let elapsed = now.saturating_duration_since(last).as_secs_f64();
+        let last = self.samples.back().unwrap();
+        let elapsed = now.saturating_duration_since(last.time).as_secs_f64();
         // Ease the new tip and network scale briefly. Numeric readings always
         // show the unmodified sample, even during this transition.
         let t = (elapsed / 0.32).min(1.);
@@ -73,26 +74,27 @@ impl Chart {
         for (index, colors) in palette.iter().enumerate() {
             let mut mask = [0u8; W * H];
             let mut prev = None;
-            for (time, v) in &self.samples {
-                let age = now.saturating_duration_since(*time).as_secs_f64();
-                let x = (2. + SPAN - age * (SPAN / 60.)) as f32;
-                let normalized = |s: f64| (v[index] / s).min(1.);
+            for point in &self.samples {
+                let age = now.saturating_duration_since(point.time).as_secs_f64();
+                let x = (2. + SPAN - age * PIXELS_PER_SEC) as f32;
+                let normalized = |s: f64| (point.values[index] / s).min(1.);
                 let from = normalized(self.old_scale[index]);
                 let to = normalized(self.scale[index]);
                 let mut y = (17. - 15. * (from + (to - from) * ease)) as f32;
-                if let Some((older, px, py)) = prev
-                    && time.duration_since(older).as_secs_f64() <= GAP
+                if let Some((older, gap, px, py)) = prev
+                    && point.time.duration_since(older) <= gap
                 {
-                    if *time == last {
+                    if point.time == last.time {
                         y = py + (y - py) * ease as f32;
                     }
                     stroke(&mut mask, (px, py), (x, y));
                 }
-                prev = Some((*time, x, y));
+                prev = Some((point.time, point.poll.chart_gap(), x, y));
             }
-            if let Some((_, x, y)) = prev {
+            if let Some((_, _, x, y)) = prev {
                 // Hold the last value for at most one nominal sample period.
-                stroke(&mut mask, (x, y), ((x + (SPAN / 20.) as f32).min(105.), y));
+                let hold = (last.poll.period().as_secs_f64() * PIXELS_PER_SEC) as f32;
+                stroke(&mut mask, (x, y), ((x + hold).min(105.), y));
             }
             for (row, alpha) in mask.as_chunks::<W>().0.iter().enumerate() {
                 let start = (TOP + STEP * index + row) * stride + LEFT;
@@ -144,12 +146,19 @@ pub fn over(rgb: u32, bg: u32, alpha: u8) -> u32 {
 mod tests {
     use super::*;
     use std::time::Duration;
+    fn point(time: Instant, value: f64) -> Sample {
+        Sample {
+            time,
+            values: [value; 4],
+            poll: crate::PollInterval::default(),
+        }
+    }
     const COLORS: [u32; 4] = [0x62bfff, 0xd09eff, 0x65e7bc, 0xffca67];
     #[test]
     fn scrolls_between_samples_without_moving_labels() {
         let now = Instant::now();
         let mut chart = Chart::default();
-        chart.set_samples([(now, [10.; 4]), (now + Duration::from_secs(3), [85.; 4])].into());
+        chart.set_samples([point(now, 10.), point(now + Duration::from_secs(3), 85.)].into());
         let mut buffer = vec![0; 282 * 150];
         let t = now + Duration::from_secs(4);
         assert!(chart.draw(t, &mut buffer, 282, 0, COLORS));
@@ -178,7 +187,7 @@ mod tests {
     fn cached_colors_follow_opacity_changes() {
         let now = Instant::now();
         let mut chart = Chart::default();
-        chart.set_samples([(now, [50.; 4])].into());
+        chart.set_samples([point(now, 50.)].into());
         let mut buffer = vec![0; 282 * 150];
         for bg in [0x80050b12, 0xff0a1625, 0x80050b12] {
             assert!(chart.draw(now, &mut buffer, 282, bg, COLORS));
@@ -200,7 +209,7 @@ mod tests {
         let mut chart = Chart::default();
         let start = Instant::now();
         let end = start + Duration::from_secs(3);
-        chart.set_samples([(start, [0.; 4]), (end, [100.; 4])].into());
+        chart.set_samples([point(start, 0.), point(end, 100.)].into());
         let mut buffer = vec![0; 282 * 150];
         for (ms, y) in [(0, 17), (160, 10), (320, 2)] {
             chart.draw(end + Duration::from_millis(ms), &mut buffer, 282, 0, COLORS);
@@ -210,11 +219,35 @@ mod tests {
     }
 
     #[test]
+    fn a_slow_host_keeps_its_line_and_previous_intervals_after_a_change() {
+        let mut chart = Chart::default();
+        let start = Instant::now();
+        let mut slow = point(start, 50.);
+        slow.poll = crate::PollInterval::new(60).unwrap();
+        let mut buffer = vec![0; 282 * 150];
+        chart.set_samples([slow].into());
+        chart.draw(start + Duration::from_secs(45), &mut buffer, 282, 0, COLORS);
+        let pixel = |x| (TOP + 10) * 282 + LEFT + x;
+        assert_ne!(buffer[pixel(105)], 0); // hold the latest reading
+        let fast = point(start + Duration::from_secs(50), 50.);
+        chart.set_samples([slow, fast].into());
+        chart.draw(
+            fast.time + Duration::from_secs(5),
+            &mut buffer,
+            282,
+            0,
+            COLORS,
+        );
+        assert_ne!(buffer[pixel(55)], 0); // preserve the earlier slow segment
+        assert_eq!(buffer[pixel(105)], 0); // new hold is three seconds
+    }
+
+    #[test]
     fn leaves_gaps_and_blends_subpixel_strokes() {
         let mut chart = Chart::default();
         let start = Instant::now();
         let end = start + Duration::from_secs(10);
-        chart.set_samples([(start, [50.; 4]), (end, [50.; 4])].into());
+        chart.set_samples([point(start, 50.), point(end, 50.)].into());
         let mut buffer = vec![0; 282 * 150];
         chart.draw(end, &mut buffer, 282, 0, COLORS);
         assert_eq!(buffer[(TOP + 10) * 282 + LEFT + 96], 0);

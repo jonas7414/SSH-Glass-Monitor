@@ -1,6 +1,6 @@
 export LC_ALL=C
 test -r /proc/stat || exit 1
-while :; do
+while IFS= read -r tick; do
   awk '/^cpu /{printf "C %.0f %.0f\n",$2+$3+$4+$5+$6+$7+$8+$9,$5+$6;exit}' /proc/stat
   awk '/^MemTotal:/{t=$2}/^MemAvailable:/{a=$2} END{if(t&&a)print "M",t,a}' /proc/meminfo
   awk -F '[: ]+' '/:/ && $0 !~ /^[ ]*lo:/{sub(/^[ ]*/,""); r+=$2;s+=$10} END{printf "N %.0f %.0f\n",r,s}' /proc/net/dev
@@ -11,5 +11,4 @@ while :; do
     print "D",$5,$2,$3,$4,path
   }'
   echo END || exit 1
-  sleep 3
 done

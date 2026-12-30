@@ -245,6 +245,10 @@ impl Settings {
     fn editor(&self) -> Value {
         let hosts = self.hosts.keys().map(|n| option(n)).collect::<Vec<_>>();
         let disks = self.disks.iter().map(|m| option(m)).collect::<Vec<_>>();
+        let intervals = PollInterval::CHOICES
+            .into_iter()
+            .map(|s| json!({"label":format!("{s} s"), "value":s.to_string()}))
+            .collect::<Vec<_>>();
         let opacity = (10..=100)
             .step_by(5)
             .map(|v| json!({"label":format!("{v}%"),"value":v.to_string()}))
@@ -269,6 +273,9 @@ impl Settings {
             "kind":"card","label":"Connection","gap":"normal","children":[
                 {"kind":"select","id":"host","label":"SSH host","value":self.selected,
                     "options":hosts,"disabled":self.pending.is_some()},
+                {"kind":"select","id":"pollSeconds","label":"SSH poll interval",
+                    "value":PollInterval::for_host(&self.draft).seconds().to_string(),
+                    "options":intervals,"disabled":busy},
                 {"kind":"text","id":"knownHostsFile","label":"Known hosts file (optional)",
                     "placeholder":"Default OpenSSH known_hosts",
                     "value":self.draft["knownHostsFile"].as_str().unwrap_or("")},
@@ -396,6 +403,11 @@ impl Settings {
             {
                 self.draft["mount"] = json!(value)
             }
+            ("change", "pollSeconds") if self.draft.is_object() && self.scan.is_none() => {
+                if let Some(poll) = value.parse().ok().and_then(PollInterval::new) {
+                    self.draft["pollSeconds"] = json!(poll.seconds());
+                }
+            }
             ("change", "opacity") => {
                 if let Ok(n @ 10..=100) = value.parse::<u64>() {
                     self.opacity = n
@@ -461,6 +473,51 @@ mod tests {
     }
 
     #[test]
+    fn polling_is_validated_saved_and_reloaded_per_host() {
+        let mut s = Settings::default();
+        let a = json!({"label":"a","id":"1","host":"localhost","port":22,"username":"dev",
+            "terminalIds":["t"],"connectionId":"conn","connectionState":"active"});
+        let mut b = a.clone();
+        b["label"] = json!("b");
+        b["id"] = json!("2");
+        let mut saved = json!({"hosts":{"a":a,"b":b},"opacity":70});
+        saved["hosts"]["b"]["pollSeconds"] = json!(15);
+        let tree = json!([a, b]);
+        s.response("load-glass", &json!({"status":"ok","value":saved}))
+            .unwrap();
+        s.refresh(&tree).unwrap();
+        let poll = |s: &Settings| s.editor()["children"][0]["children"][1].clone();
+        assert_eq!(poll(&s)["id"], "pollSeconds");
+        assert_eq!(poll(&s)["value"], "3");
+        for seconds in PollInterval::CHOICES {
+            change(&mut s, "pollSeconds", &seconds.to_string());
+            assert_eq!(poll(&s)["value"], seconds.to_string());
+        }
+        for bad in ["0", "-1", "1.5", "99", "1; echo nope", ""] {
+            change(&mut s, "pollSeconds", bad);
+            assert_eq!(poll(&s)["value"], "60");
+        }
+        change(&mut s, "host", "b");
+        assert_eq!(poll(&s)["value"], "15");
+        change(&mut s, "host", "a");
+        assert_eq!(poll(&s)["value"], "3");
+        change(&mut s, "pollSeconds", "2");
+        s.event(&json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,"type":"click","controlId":"save"}})).unwrap();
+        assert_eq!(s.saved, saved);
+        let write = s.pending.clone().unwrap();
+        assert_eq!(write["hosts"]["a"]["pollSeconds"], 2);
+        assert_eq!(write["hosts"]["b"], saved["hosts"]["b"]);
+        s.response("verify-0", &json!({"status":"ok","value":write}))
+            .unwrap();
+        let mut restored = Settings::default();
+        restored
+            .response("load-glass", &json!({"status":"ok","value":s.saved}))
+            .unwrap();
+        restored.refresh(&tree).unwrap();
+        assert_eq!(poll(&restored)["value"], "2");
+    }
+
+    #[test]
     fn editor_keeps_actions_compact_and_together() {
         let s = Settings {
             draft: json!({"identityFile":"private-key-path"}),
@@ -469,7 +526,7 @@ mod tests {
         let editor = s.editor();
         assert_eq!(editor["kind"], "columns");
         let cards = &editor["children"];
-        let key = &cards[0]["children"][2]["children"][1];
+        let key = &cards[0]["children"][3]["children"][1];
         assert_eq!(key["id"], "autoKey");
         assert!(!editor.to_string().contains("private-key-path"));
         let actions = &cards[1]["children"][2];

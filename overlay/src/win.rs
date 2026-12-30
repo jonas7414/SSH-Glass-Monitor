@@ -305,16 +305,17 @@ unsafe fn run_ui(shared: Shared) {
                 let Some(series) = state.stats.get(key) else {
                     continue;
                 };
-                let Some((time, _)) = series.points.back() else {
+                let Some(last) = series.points.back() else {
                     continue;
                 };
-                if time.elapsed() > Duration::from_secs(10) {
+                let time = last.time;
+                if time.elapsed() > last.poll.stale_after() {
                     continue;
                 }
                 let old = huds.get(owner).and_then(|hud| hud.stamp.as_ref());
                 let (mount, disk) = series.disk();
                 let changed = old.is_none_or(|stamp| {
-                    stamp.time != *time
+                    stamp.time != time
                         || stamp.key != *key
                         || stamp.alpha != state.alpha
                         || stamp.title != *title
@@ -325,7 +326,7 @@ unsafe fn run_ui(shared: Shared) {
                 changed.then(|| {
                     (
                         Stamp {
-                            time: *time,
+                            time,
                             key: key.clone(),
                             title: title.clone(),
                             alpha: state.alpha,

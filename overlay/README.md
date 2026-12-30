@@ -2,20 +2,22 @@
 
 **English** · [繁體中文](README.zh-TW.md)
 
-Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
+Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, poll interval, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.8 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.8/SSH-Glass-0.2.8-Windows-x64.zip)
+[Download v0.2.9 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.9/SSH-Glass-0.2.9-Windows-x64.zip)
 
 ## Install on OxideTerm 2.7.0-beta.2
 
 1. Install Windows OpenSSH Client. You need direct, non-interactive key or agent access and a verified host key in OpenSSH’s known_hosts. OxideTerm’s stored passwords and trust decisions are separate.
 2. Disable any previous version. In **Plugin Manager → Installed → Open Directory**, create `io.github.oxide-hud` and extract the Windows ZIP into it. Check that `plugin.json` sits directly in this folder. Use **Refresh** and enable **SSH Glass Monitor**. Review the native process permissions before enabling.
 3. Connect to a Linux SSH profile with a unique name and one terminal. **SSH Glass Settings** opens on first activation. Reopen it from **SSH Glass → Settings** in the sidebar. This is a plugin tab. Beta.2 does not expose dynamic controls on the generic plugin details page.
-4. Select **SSH host**. SSH key selection is automatic. Only a custom known_hosts path is optional. Click **Load disks**, select **Disk** and set **Opacity** (10–100%, shared by all hosts). Click **Save & monitor**, then switch back to the terminal. Repeat for each host. Use **Stop** to remove a saved profile.
+4. Select **SSH host** and choose an **SSH poll interval** (default 3 seconds). SSH key selection is automatic. Only a custom known_hosts path is optional. Click **Load disks**, select **Disk** and set **Opacity** (10–100%, shared by all hosts). Click **Save & monitor**, then switch back to the terminal. Repeat for each host. Use **Stop** to remove a saved profile.
 
 **Beta.2 import issue** — Import Package recognized the ZIP preview but stalled on Install in both Linux tests. Use the directory method above. Upgrading from 0.1.0 requires selecting your hosts again. The plugin ignores the old hud.json.
 
 ## Settings
+
+In **Connection**, select a host, choose **1, 2, 3, 5, 10, 15, 30 or 60 seconds** from the [**SSH poll interval** menu](evidence/settings-poll.png) and click **Save & monitor**. Each host keeps its own interval. Profiles without a saved interval use 3 seconds. Changing only the interval keeps the monitoring connection and chart history intact.
 
 **Connection** and **Overlay** stack in narrow windows. **Saved hosts** lists eight profiles per page. Hover over a shortened name or path to see the full text. **Connected** means OxideTerm has a matching SSH session. **Stop** removes only that monitoring profile and leaves the SSH session open.
 
@@ -43,7 +45,7 @@ The tooltip uses the same `df -Pk` sample without extra SSH requests. Available 
 
 ## Charts and background sampling
 
-Charts scroll locally at a target of **30 FPS** over a 60-second window. SSH still samples **every 3 seconds**. Only the lines animate between readings. The numbers show the latest measured values. The plugin updates just the chart area when the rest of the overlay stays the same and stops animating when all overlays are hidden.
+Charts scroll locally at a target of **30 FPS** over a 60-second window. At startup, the plugin reads counters twice about one second apart to calculate CPU usage and network rates. It then polls at the selected interval. Longer intervals reduce remote work and show fewer measured points. Only the lines animate between readings. The numbers show the latest measured values. The plugin updates just the chart area when the rest of the overlay stays the same and stops animating when all overlays are hidden.
 
 Switching tabs hides the overlay while existing monitors keep sampling active SSH sessions. The overlay returns automatically when you switch back. Disconnecting or clicking **Stop** ends monitoring. New logins and retries only start when the matching tab is visible.
 
@@ -61,13 +63,13 @@ OxideTerm beta.2 hides its saved key paths. A key available only in OxideTerm ca
 
 ## How it works
 
-The native Rust plugin requests `sessions.read`, `ui.write` and `plugin.settings.write` for session matching, controls and persistent plugin storage. Loading disks starts a short OpenSSH connection. Each configured visible session uses a separate SSH login for a fixed sampling script every three seconds. Keep the tab title identical to the profile name. The Monitor panel may stay closed.
+The native Rust plugin requests `sessions.read`, `ui.write` and `plugin.settings.write` for session matching, controls and persistent plugin storage. Loading disks starts a short OpenSSH connection. Each configured visible session starts a separate SSH connection that runs a fixed script at the selected interval. Keep the tab title identical to the profile name. The Monitor panel may stay closed.
 
 Theme changes were verified in stock Linux beta.2. Overlay interaction tests used a Win32 test host under Wine and simulated readings delivered over SSH. Native Windows end-to-end verification is pending.
 
 ## Behavior and limits
 
-- The plugin starts a separate Windows OpenSSH connection for each visible, configured session. A fixed script reads `/proc` and `df` every 3 seconds. The extra login may appear in server logs. The plugin does not read stored OxideTerm passwords or type into the terminal. Only the identity mapping described above is used. ProxyJump, interactive passwords and interactive MFA are unsupported.
+- The plugin starts a separate Windows OpenSSH connection for each visible, configured session. A fixed script reads `/proc` and `df` at the configured interval. The extra login may appear in server logs. The plugin does not read stored OxideTerm passwords or type into the terminal. Only the identity mapping described above is used. ProxyJump, interactive passwords and interactive MFA are unsupported.
 - OxideTerm does not expose a direct mapping from tabs to native window handles. The plugin matches the parent process, unique title, node label and configured endpoint. Duplicate names, multiple terminals on one node, split panes, privacy masking or renamed tabs can hide the overlay. Avoid naming unrelated tabs after SSH profiles.
 - The 282 × 150 pixel overlay keeps 60 seconds of history per node, connection and terminal ID. Stale readings disappear. Disk usage covers the root filesystem and mounts backed by devices under `/dev`. Network rates sum all interfaces except `lo`, so virtual interfaces can double-count traffic.
 - The beta.2 `hostTools.runExtension` API timed out twice in Linux tests. This version uses system OpenSSH and does not request `host_tools.custom.execute`. Review native plugins carefully because they run with your local user permissions.
