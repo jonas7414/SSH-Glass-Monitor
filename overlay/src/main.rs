@@ -5,6 +5,8 @@ use std::{
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
+#[cfg(any(windows, test))]
+mod chart;
 mod identity;
 mod sampler;
 mod settings;
@@ -100,8 +102,14 @@ impl Series {
                 (tx - prev[3]) / dt,
             ],
         ));
-        self.points
-            .retain(|(time, _)| time.elapsed().as_secs() <= 60);
+        // Retain the segment crossing the left edge of the scrolling minute.
+        while self
+            .points
+            .get(1)
+            .is_some_and(|(t, _)| now.duration_since(*t) >= Duration::from_secs(60))
+        {
+            self.points.pop_front();
+        }
         Some(())
     }
 }

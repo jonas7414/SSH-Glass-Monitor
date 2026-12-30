@@ -4,7 +4,7 @@
 
 Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.3 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.3/SSH-Glass-0.2.3-Windows-x64.zip)
+[Download v0.2.4 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.4/SSH-Glass-0.2.4-Windows-x64.zip)
 
 ![Earlier 0.2.0 settings on Linux beta.2, before automatic key selection](evidence/reopened.png)
 
@@ -19,7 +19,9 @@ Monitor Linux CPU, memory, network traffic and disk usage in a click-through ove
 
 ## Switch disks on the overlay
 
-With two or more eligible mount points, click the arrow before **Disk**. The menu shows usage and checks the selected path. Choosing a row updates the display immediately and saves the selection for this profile. No additional SSH login is needed. Sampling continues while the native menu is open and the overlays repaint when it closes.
+With two or more eligible mount points, click the arrow before **Disk**. The menu shows usage and checks the selected path. Choosing a row updates the display immediately and saves the selection for this profile. No additional SSH login is needed. The dark menu uses the overlay opacity. While it is open, usage and charts keep updating in every window. Scroll or use the arrow keys to browse, Enter to select and Esc to close. If the set of mounts changes, the menu closes so a different disk cannot move under the pointer.
+
+Charts scroll locally over a 60-second window with anti-aliased lines and a brief transition on new samples. The displayed numbers come directly from samples taken every three seconds.
 
 The list refreshes with each sample. It includes the root filesystem and mounts backed by /dev devices. With one mount the arrow disappears. Only the arrow and drag handle intercept clicks.
 

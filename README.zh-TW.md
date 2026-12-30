@@ -4,9 +4,9 @@
 
 用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-[下載 Windows x64 v0.2.3](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.3/SSH-Glass-0.2.3-Windows-x64.zip) · [校驗碼](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.3) · [詳細說明與測試](overlay/README.zh-TW.md)
+[下載 Windows x64 v0.2.4](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.4/SSH-Glass-0.2.4-Windows-x64.zip) · [校驗碼](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.4) · [詳細說明與測試](overlay/README.zh-TW.md)
 
-![舊版 0.2.0 設定頁，新版已移除私鑰輸入欄](overlay/evidence/reopened.png)
+![Wine 下 Win32 測試視窗錄影，磁碟資料為模擬值](overlay/evidence/live-menu.gif)
 
 ## 安裝到 OxideTerm 2.7.0-beta.2
 
@@ -19,7 +19,9 @@
 
 ## 直接切換磁碟
 
-有兩個以上可選掛載點時，點 **Disk** 左側箭頭，選單會列出路徑與使用率，並勾選目前項目。選取後立即更新浮窗，並自動儲存到該主機設定，無須額外登入 SSH。原生選單開啟期間會繼續取樣，關閉選單後浮窗恢復重繪。
+有兩個以上可選掛載點時，點 **Disk** 左側箭頭，選單會列出路徑與使用率，並勾選目前項目。選取後立即更新浮窗，並自動儲存到該主機設定，無須額外登入 SSH。深色選單沿用浮窗的不透明度，展開時使用率和各視窗的曲線持續更新。可用滾輪或方向鍵瀏覽，按 Enter 選取，按 Esc 關閉。若掛載點新增或移除，選單會自動關閉，避免誤選。
+
+曲線在本機依時間捲動，顯示最近 60 秒的趨勢，線條加上抗鋸齒，新資料到達時會短暫平滑過渡。畫面數字仍使用每 3 秒一次的實測值。
 
 清單隨每次取樣更新，包含根目錄及 /dev 裝置的掛載點。只有一個掛載點時隱藏箭頭。只有箭頭和拖曳把手會接收滑鼠點擊。
 
@@ -35,7 +37,7 @@
 
 讀取磁碟和監控時，插件會比對 `%USERPROFILE%\.ssh\config` 的 IdentityFile。支援明確的 Host 或 HostName 指向該位址的簡單別名，若有 User、Port 也須相符。支援絕對路徑和 ~/ 路徑。略過萬用字元與 Match 區段。遇到 Include、多把金鑰衝突或無相符設定，交由 OpenSSH 使用 Agent 或預設金鑰。插件不掃描私鑰，也不執行設定檔中的指令。仍須由 OpenSSH 驗證主機指紋。
 
-OxideTerm beta.2 會隱藏已存的金鑰路徑，因此無法使用只存在 OxideTerm 的金鑰。0.2.0 手動指定的路徑會保留。若要改用自動模式，按 **Use automatic SSH key instead of saved key** 再按 **Save and monitor**。上方設定頁截圖為舊版介面。
+OxideTerm beta.2 會隱藏已存的金鑰路徑，因此無法使用只存在 OxideTerm 的金鑰。0.2.0 手動指定的路徑會保留。若要改用自動模式，按 **Use automatic SSH key instead of saved key** 再按 **Save and monitor**。[舊版設定頁截圖](overlay/evidence/reopened.png)
 
 ## 運作方式
 
@@ -43,4 +45,4 @@ Rust 原生插件透過 `sessions.read` 比對工作階段、`ui.write` 建立�
 
 ![Wine 下的兩個 Win32 測試視窗](overlay/evidence/top-right.png)
 
-設定頁使用原版 Linux beta.2 搭配測試版插件驗證。浮窗使用 Wine 和 Win32 測試宿主驗證，尚未完成原生 Windows 端到端測試。
+設定頁使用原版 Linux beta.2 搭配測試版插件驗證。浮窗錄影使用 Wine、Win32 測試宿主與模擬磁碟資料，尚未完成原生 Windows 端到端測試。
