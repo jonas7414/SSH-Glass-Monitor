@@ -22,11 +22,17 @@ while IFS= read -r tick; do
   esac
   case "$tick" in
     *u*)
-      # Count distinct accounts, never send terminal names or source addresses.
-      if logins=$(who 2>/dev/null); then
-        printf '%s\n' "$logins" | awk 'NF && !seen[$1]++ {
-          if (++n<=2) names=names " " substr($1,1,64)
-        } END {print "U " (n+0) names}'
+      # Keep one row per login, omitting the tty. Bound the payload while
+      # counting all accounts, including those beyond the detail limit.
+      if logins=$(LC_ALL=C.UTF-8 who 2>/dev/null); then
+        printf '%s\n' "$logins" | awk 'NF>=2 {
+          if (!seen[$1]++) users++
+          if (++sessions<=128 && length($1)<=128) {
+            name=$1
+            sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]*/, "")
+            print "A",name,substr($0,1,512)
+          }
+        } END {print "U",users+0,sessions+0}'
       fi;;
   esac
   df -P -k | awk 'NR>1 && ($1 ~ /^\/dev\// || $6=="/"){

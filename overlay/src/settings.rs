@@ -69,7 +69,7 @@ impl Preview {
             "● Preview           Last {:>6}\nCPU     23.4%     ▁▂▄▃▂▅▆▃▂▃▂▂\nRAM     56.7%     ▃▃▃▄▄▄▄▄▄▄▄▄\nRX   1.2 MiB/s    ▁▆▂▂▃▂▁▂▁▄▂▃\nTX    82 KiB/s    ▂▁▃▂▁▁▅▂▃▁▁▂\nDisk  {mount:<9}  ██████░░░░ 62%",
             self.poll.chart_label()
         );
-        for (name, value) in self.fields.example() {
+        for (name, value) in self.fields.example().rows {
             text.push_str(&format!("\n{name:<8}{value:>23}"));
         }
         text
@@ -574,10 +574,21 @@ mod tests {
         change(&mut s, "pollSeconds", "60");
         let sample = s.preview().layout();
         assert_eq!(s.preview().opacity, 85);
-        for expected in ["Uptime", "Boot", "Load avg", "Users", "alex, sam", "20m"] {
+        for expected in ["Uptime", "Boot", "Load avg", "Users", "20m"] {
             assert!(sample.contains(expected));
         }
         assert!(!sample.contains("localhost"));
+        assert_eq!(
+            sample
+                .lines()
+                .last()
+                .unwrap()
+                .split_whitespace()
+                .collect::<Vec<_>>(),
+            ["Users", "2"]
+        );
+        assert!(!sample.contains("alex"));
+        assert!(!sample.contains("192.0.2.24"));
         s.event(&json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,"type":"click","controlId":"preview"}})).unwrap();
         assert!(s.actual_size);
         assert_eq!(s.saved, saved);
@@ -588,7 +599,7 @@ mod tests {
         s.response("verify-0", &json!({"status":"ok","value":write}))
             .unwrap();
         change(&mut s, "host", "alpha");
-        assert!(s.preview().fields.example().is_empty());
+        assert!(s.preview().fields.example().rows.is_empty());
         change(&mut s, "host", "beta");
         assert_eq!(s.preview().layout(), sample);
     }

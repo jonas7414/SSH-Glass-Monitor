@@ -156,11 +156,11 @@ impl Menu {
         let (pos, height) = self.span(p.owner, p.hud_pos, p.hud_height);
         Some(tip::Target {
             parent: p.h,
-            path,
+            path: Some(path),
             key: &p.key,
             layer: &p.layer,
             view: tip::View {
-                capacity: disk.capacity?,
+                data: tip::Data::Disk(disk.capacity?),
                 theme: p.theme,
                 alpha: p.alpha,
                 pos,

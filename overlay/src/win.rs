@@ -92,7 +92,7 @@ unsafe extern "system" fn handler(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     }
 }
 struct Stamp {
-    details: details::Rows,
+    details: details::Details,
     preview: Option<settings::Preview>,
     time: Instant,
     key: Key,
@@ -127,7 +127,7 @@ const BASE_HEIGHT: i32 = 150;
 const DETAIL_STEP: i32 = 20;
 impl Stamp {
     fn height(&self) -> i32 {
-        BASE_HEIGHT + DETAIL_STEP * self.details.len() as i32
+        BASE_HEIGHT + DETAIL_STEP * self.details.rows.len() as i32
     }
 
     fn example(preview: &settings::Preview, theme: Theme, now: Instant) -> (Self, chart::Samples) {
@@ -519,6 +519,11 @@ fn bgr(rgb: u32) -> u32 {
 }
 
 unsafe fn text(dc: HDC, left: i32, right: i32, center: i32, color: u32, value: &str, align: u32) {
+    // A wrapped value has no label on continuation rows. DrawTextW can
+    // still dereference the input pointer when the character count is zero.
+    if value.is_empty() {
+        return;
+    }
     let mut rect = RECT {
         left,
         top: center - 10,
@@ -666,7 +671,7 @@ unsafe fn labels(dc: HDC, last: &Sample, stamp: &Stamp) {
         stamp.disk.map(|d| d.pct),
         false,
     );
-    for (index, (name, value)) in stamp.details.iter().enumerate() {
+    for (index, (name, value)) in stamp.details.rows.iter().enumerate() {
         let y = meter::CENTER as i32 + (index as i32 + 1) * DETAIL_STEP;
         let split = if *name == "Boot" { 64 } else { 88 };
         text(dc, 14, split, y, theme.muted, name, DT_LEFT);

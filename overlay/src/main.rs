@@ -45,7 +45,7 @@ struct Sample {
 struct Series {
     prev: Option<[f64; 5]>,
     points: VecDeque<Sample>,
-    details: details::Rows,
+    details: details::Details,
     disks: BTreeMap<String, Disk>,
     mount: String,
     choice: Option<String>,
@@ -77,7 +77,10 @@ impl Series {
         let mut a = HashMap::new();
         let mut disks = BTreeMap::new();
         for line in lines {
-            if line.starts_with("B ") || line.starts_with("L ") || line.starts_with("U ") {
+            if ["B ", "L ", "U ", "A "]
+                .iter()
+                .any(|tag| line.starts_with(tag))
+            {
                 continue;
             }
             if let Some(row) = line.strip_prefix("D ") {
@@ -121,7 +124,13 @@ impl Series {
             self.points.clear();
             return None;
         }
-        self.details = fields.rows(lines);
+        // Preserve the shared list when only the counters changed. All open
+        // cards can then compare the same Arc while the pointer stays still.
+        let details = fields.read(lines);
+        self.details.rows = details.rows;
+        if self.details.logins != details.logins {
+            self.details.logins = details.logins;
+        }
         self.push_sample(Sample {
             time: Instant::now(),
             poll,
@@ -426,7 +435,9 @@ mod tests {
                 "T 18",
                 "B 2026-03-01 17:15 -0500",
                 "L 0.12 0.05 0.25",
-                "U 3 tom lee",
+                "A tom 2026-03-01 17:15 (192.0.2.3)",
+                "A lee 2026-03-01 17:16 (2001:db8::2)",
+                "U 2 2",
                 "D 60% /",
             ]
             .map(String::from),
@@ -434,11 +445,13 @@ mod tests {
             fields,
         )
         .unwrap();
-        assert_eq!(s.details[1].1, "2026-03-01 17:15 -0500");
-        assert_eq!(s.details[3].1, "3 · tom, lee +1");
+        assert_eq!(s.details.rows[1].1, "2026-03-01 17:15 -0500");
+        assert_eq!(s.details.rows[3].1, "2");
+        assert_eq!(s.details.logins.as_ref().unwrap().entries.len(), 2);
         assert_eq!(s.points[1].values, [50., 75., 100., 100.]);
         read(&mut s, "C 400 150", "N 1400 500", "T 21", "/");
-        assert!(s.details.is_empty());
+        assert!(s.details.rows.is_empty());
+        assert!(s.details.logins.is_none());
         assert_eq!(s.points.len(), 3);
         assert_eq!(s.points[0].time, first);
     }

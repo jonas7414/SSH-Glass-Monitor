@@ -4,7 +4,7 @@
 
 用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、取樣間隔、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-[下載 Windows x64 v0.2.12](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.12/SSH-Glass-0.2.12-Windows-x64.zip) · [校驗碼](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.12) · [詳細說明與測試](overlay/README.zh-TW.md)
+[下載 Windows x64 v0.2.13](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.13/SSH-Glass-0.2.13-Windows-x64.zip) · [校驗碼](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.13) · [詳細說明與測試](overlay/README.zh-TW.md)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="overlay/evidence/ssh-glass-capacity-dark.png">
@@ -32,21 +32,27 @@ _SSH Glass Monitor 0.2.8 的 Windows 版示範。主機 atlas 和監控數值均
 
 ### 系統資訊與樣式預覽
 
-選好 **SSH host**，即可在 **System details** 個別勾選下列三項。新舊主機預設都關閉，保留原本的卡片大小。
+選好 **SSH host**，即可在 **System details** 個別勾選下列三項。三項預設都關閉，升級時會保留已儲存的選項。
 
 | 選項 | 浮窗顯示內容 |
 | --- | --- |
 | **Uptime and boot time** | 開機至今的運行時間，以及伺服器當地的開機日期、時間與 UTC 時差。 |
 | **Load average** | 從左到右依序為最近 1、5、15 分鐘的 Linux 平均負載。數字代表系統的工作需求，多核心主機即使負載超過 1 也可能運作正常。 |
-| **Logged-in users** | 依 `who` 統計登入帳號數，最多顯示兩個帳號名稱，其餘以 `+人數` 表示。同一帳號重複登入只算一次。 |
+| **Logged-in users** | 平常只顯示不同登入帳號的人數。滑鼠移到 **Users** 這一列可查看每次登入的完整帳號、來源 IP 與登入時間。 |
 
 勾選後，設定頁會立即更新預覽。在 Windows 按 **Preview actual size**，還能用可拖曳的原尺寸浮窗查看主題、不透明度、磁碟與曲線時間範圍。兩種預覽都使用本機範例資料。按 **Save & monitor** 後，同一主機的所有視窗會套用這些選項，沿用現有監控連線與曲線歷史。
 
 ![原版 OxideTerm Linux beta.2 的設定頁與範例預覽](overlay/evidence/settings-details.png)
 
-![Wine 下的原尺寸範例預覽](overlay/evidence/preview-details.png) ![Wine 下的 Win32 測試視窗顯示實際 SSH 取樣](overlay/evidence/live-details.png)
+![Wine 下的原尺寸範例預覽](overlay/evidence/preview-details.png) ![Wine 下的 Win32 測試視窗顯示 SSH 取樣與範例登入紀錄](overlay/evidence/live-details.png)
 
-只有開啟 **Logged-in users** 才會執行 `who`，取樣時不傳送終端名稱或來源位址。部分容器與 SSH 伺服器不記錄登入資訊，即使已連線，`who` 仍可能回報 0 人。無法取得的欄位會顯示「—」。
+### 登入明細
+
+滑鼠移到 **Users** 這一列約 0.2 秒就會顯示明細。點擊會穿透到終端，游標移開後提示便會消失。每頁最多顯示 3 筆，超過時每 6 秒自動換頁。下圖中，`alex` 登入了兩次，因此 2 個帳號共有 3 筆登入紀錄。
+
+![在 Wine 的 Win32 測試視窗使用範例登入紀錄，顯示兩個帳號與三筆登入明細](overlay/evidence/users-hover.png)
+
+只有開啟 **Logged-in users** 才會在原有的 SSH 取樣中執行 `who`。人數統計涵蓋所有不重複的帳號，提示最多保留 128 筆登入明細。資料只放在記憶體，不寫入設定或曲線歷史，滑鼠移入時也不會額外發送請求。登入時間採伺服器當地時間，缺少 IP 或時間時會顯示「—」。部分容器與伺服器未記錄登入狀態，即使已連線也可能回報 0 人。
 
 ## 監控浮窗與磁碟用量
 

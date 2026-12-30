@@ -147,7 +147,8 @@ fn spawn(shared: Shared, key: Key, cfg: Value, sampling: Sampling) -> io::Result
                 if text == "END" {
                     break;
                 }
-                if lines.len() >= 256 {
+                // Allow the bounded per-login rows in addition to disk samples.
+                if lines.len() >= 256 + details::MAX_LOGINS {
                     return;
                 }
                 lines.push(text.to_owned());

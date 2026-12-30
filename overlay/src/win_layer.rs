@@ -15,8 +15,8 @@ pub struct Layer {
 }
 
 impl Layer {
-    pub unsafe fn wrap_path<'a>(&self, path: &'a str) -> Vec<&'a str> {
-        disk::wrap(path, |s| fits(self.dc, s, WIDTH - 28))
+    pub unsafe fn wrap<'a>(&self, text: &'a str, width: i32) -> Vec<&'a str> {
+        disk::wrap(text, |s| fits(self.dc, s, width))
     }
 
     pub unsafe fn new(height: i32) -> Option<Self> {
