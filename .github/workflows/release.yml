@@ -1,0 +1,89 @@
+name: SSH Glass Monitor
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate manifest and Cargo version
+        working-directory: overlay
+        shell: python
+        run: |
+          import json, os, pathlib, tomllib
+          version = json.loads(pathlib.Path('plugin.json').read_text())['version']
+          assert tomllib.loads(pathlib.Path('Cargo.toml').read_text())['package']['version'] == version
+          if os.environ['GITHUB_REF_TYPE'] == 'tag':
+              assert os.environ['GITHUB_REF_NAME'] == 'v' + version
+      - name: Test and build for Windows x64
+        working-directory: overlay
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          cargo +stable fmt --check
+          cargo +stable clippy --locked --bin oxide-hud -- -D warnings
+          cargo +stable test --locked
+          cargo +stable build --locked --release --target x86_64-pc-windows-msvc
+          python package.py target/x86_64-pc-windows-msvc/release/oxide-hud.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ssh-glass
+          path: dist/SSH-Glass-*
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name != 'pull_request'
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: AnalyseDeCircuit/oxideterm-plugins
+          ref: 715d51f336e8064e77fd4dec40b1100e24251e44
+          path: .catalog
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            catalog
+            registry
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ssh-glass
+          path: dist
+      - name: Check packages and generate OxideTerm catalog entry
+        run: |
+          (cd dist && sha256sum -c *.sha256)
+          npm --prefix .catalog ci --ignore-scripts
+          node .catalog/scripts/release-plugin.mjs entry overlay \
+            --release-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" \
+            --package "x86_64-pc-windows-msvc=dist/SSH-Glass-${GITHUB_REF_NAME#v}-Windows-x64.zip" \
+            --output dist/catalog-entry.json
+      - name: Publish preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --prerelease \
+            --title "SSH Glass Monitor $GITHUB_REF_NAME" --notes-file RELEASE.md
