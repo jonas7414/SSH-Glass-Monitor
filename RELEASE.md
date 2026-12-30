@@ -1,9 +1,11 @@
-**SSH Glass Monitor 0.2.5** for Windows x64 and OxideTerm 2.7.0-beta.2 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.5/README.zh-TW.md)
+**SSH Glass Monitor 0.2.6** for Windows x64 and OxideTerm 2.7.0-beta.2 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.6/README.zh-TW.md)
 
-- Charts now target **30 FPS** across visible overlays, including while the disk menu is open. SSH still samples **every 3 seconds**. The displayed numbers come directly from those readings.
-- The plugin uses a shared frame timer, skips missed frames and updates only the chart area during scrolling. Window changes trigger position checks. Animation pauses when all overlays are hidden.
-- No new plugin permissions or changes to saved profiles are required.
+- **Load disks** and **Save & monitor** now sit side by side. Connection and overlay settings stack when the window gets narrow.
+- Each saved host has a connection badge, a disk path and a small **Stop** button. Hover over a shortened name or path to see the full text.
+- Existing profiles, permissions, 30 FPS chart timing and three-second SSH sampling are unchanged.
 
 To upgrade, disable the plugin and extract the Windows ZIP into the existing `io.github.oxide-hud` folder under **Plugin Manager → Installed → Open Directory**. Refresh and enable the plugin. Beta.2 ZIP import can stall.
 
-Tested with two Win32 windows and two SSH connections under Wine. Native Windows end-to-end verification is pending.
+![Settings on Linux beta.2 with a test build and simulated host data](https://raw.githubusercontent.com/jonas7414/SSH-Glass-Monitor/v0.2.6/overlay/evidence/settings.png)
+
+Tested the settings page in stock OxideTerm Linux beta.2 with a Linux plugin build, simulated session data and a local SSH test endpoint. Native Windows UI verification is pending.

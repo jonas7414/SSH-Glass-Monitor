@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
+const PAGE_SIZE: usize = 8;
 const TAB: &str = "glass-settings";
 const PANEL: &str = "glass-panel";
 const KEY: &str = "glassProfiles";
@@ -29,6 +30,20 @@ fn option(name: &str) -> Value {
     json!({"label":name,"value":name})
 }
 
+// Preserve both ends of long paths and profile names. The host renders
+// tooltips as plain text, so a mount point cannot inject markup.
+fn readout(id: &str, icon: &str, value: &str) -> Value {
+    let mut item = json!({"kind":"readout","id":id,"icon":icon,"text":value});
+    let len = value.chars().count();
+    if len > 28 {
+        let head: String = value.chars().take(13).collect();
+        let tail: String = value.chars().skip(len - 14).collect();
+        item["text"] = json!(format!("{head}…{tail}"));
+        item["tooltip"] = json!(value);
+    }
+    item
+}
+
 #[derive(Default)]
 pub struct Settings {
     pub saved: Value,
@@ -42,6 +57,7 @@ pub struct Settings {
     last: Value,
     pending: Option<Value>,
     verify: usize,
+    page: usize,
     ready: bool,
 }
 impl Settings {
@@ -51,7 +67,7 @@ impl Settings {
             "sidebar-panel",
             PANEL,
             json!({"kind":"form","title":"SSH Glass","sections":[{"id":"glass","controls":[
-               {"kind":"button","id":"open","label":"SSH Glass Settings"},
+               {"kind":"row","children":[{"kind":"button","id":"open","label":"Settings","icon":"settings","variant":"outline","size":"small"}]},
                {"kind":"markdown","text":"Drag the six-dot handle to move the overlay. Right-click it to reset."}
             ]}]}),
         )?;
@@ -214,55 +230,114 @@ impl Settings {
         self.save(cfg)?;
         self.render()
     }
+    fn editor(&self) -> Value {
+        let hosts = self.hosts.keys().map(|n| option(n)).collect::<Vec<_>>();
+        let disks = self.disks.iter().map(|m| option(m)).collect::<Vec<_>>();
+        let opacity = (10..=100)
+            .step_by(5)
+            .map(|v| json!({"label":format!("{v}%"),"value":v.to_string()}))
+            .collect::<Vec<_>>();
+        let endpoint = format!(
+            "{}@{} · port {}",
+            self.draft["username"].as_str().unwrap_or(""),
+            self.draft["host"].as_str().unwrap_or(""),
+            self.draft["port"]
+        );
+        let busy = self.scan.is_some() || self.pending.is_some();
+        let key = if self.draft["identityFile"]
+            .as_str()
+            .is_some_and(|path| !path.is_empty())
+        {
+            json!({"kind":"button","id":"autoKey","label":"Use auto key","size":"small",
+                "icon":"key-round","variant":"outline","disabled":busy})
+        } else {
+            json!({"kind":"statusBadge","label":"Auto key","tone":"info"})
+        };
+        let connection = json!({
+            "kind":"card","label":"Connection","gap":"normal","children":[
+                {"kind":"select","id":"host","label":"SSH host","value":self.selected,
+                    "options":hosts,"disabled":self.pending.is_some()},
+                {"kind":"text","id":"knownHostsFile","label":"Known hosts file (optional)",
+                    "placeholder":"Default OpenSSH known_hosts",
+                    "value":self.draft["knownHostsFile"].as_str().unwrap_or("")},
+                {"kind":"row","children":[
+                    readout("endpoint", "server", &endpoint),
+                    key
+                ]}
+            ]
+        });
+        let overlay = json!({
+            "kind":"card","label":"Overlay","gap":"normal","children":[
+                {"kind":"select","id":"disk","label":"Disk","value":self.draft["mount"],
+                    "options":disks,"disabled":busy},
+                {"kind":"select","id":"opacity","label":"Opacity · all hosts",
+                    "value":self.opacity.to_string(),"options":opacity},
+                {"kind":"row","children":[
+                    {"kind":"button","id":"scan","label":"Load disks","variant":"outline",
+                        "icon":"refresh-cw","size":"small","disabled":busy,"loading":self.scan.is_some()},
+                    {"kind":"button","id":"save","label":"Save & monitor","size":"small","disabled":busy}
+                ]}
+            ]
+        });
+        json!({"kind":"columns","gap":"spacious","children":[connection,overlay]})
+    }
+
+    fn saved_profiles(&mut self) -> Option<Value> {
+        let saved = self.saved["hosts"].as_object().filter(|m| !m.is_empty())?;
+        // Each profile needs several controls. Limit each page to stay within
+        // the host's 64-child and 256-control bounds even with 100 profiles.
+        let pages = saved.len().div_ceil(PAGE_SIZE);
+        self.page = self.page.min(pages - 1);
+        let start = self.page * PAGE_SIZE;
+        let mut rows = vec![];
+        for (i, (name, cfg)) in saved.iter().enumerate().skip(start).take(PAGE_SIZE) {
+            let connected = self
+                .hosts
+                .get(name)
+                .is_some_and(|h| sampler::matches(h, cfg));
+            let mount = cfg["mount"].as_str().unwrap_or("/");
+            rows.push(json!({"kind":"actionRow","gap":"normal","children":[
+                {"kind":"row","gap":"compact","children":[
+                    readout(&format!("host-{i}"), "server", name),
+                    {"kind":"statusBadge","size":"small",
+                        "label":if connected {"Connected"} else {"Offline"},
+                        "tone":if connected {"success"} else {"neutral"}},
+                    {"kind":"spacer"},
+                    readout(&format!("mount-{i}"), "hard-drive", mount)
+                ]},
+                {"kind":"button","id":format!("remove-{i}"),"value":name,"label":"Stop",
+                    "variant":"outline","size":"small","icon":"square","disabled":self.pending.is_some()}
+            ]}));
+        }
+        if pages > 1 {
+            rows.push(json!({"kind":"row","children":[
+                {"kind":"button","id":"prev","label":"Previous","size":"small","variant":"outline","disabled":self.page == 0},
+                {"kind":"readout","id":"page","text":format!("{} / {pages}", self.page+1)},
+                {"kind":"button","id":"next","label":"Next","size":"small","variant":"outline","disabled":self.page+1 == pages}
+            ]}));
+        }
+        Some(json!({"kind":"card","label":format!("Saved hosts ({})",saved.len()),"children":rows}))
+    }
+
     fn render(&mut self) -> io::Result<()> {
         let mut controls = vec![];
         if !self.ready && self.notice.is_empty() {
-            controls.push(json!({"kind":"markdown","text":"Loading plugin settings…"}));
-        } else if !self.ready || self.hosts.is_empty() {
-            controls.push(json!({"kind":"markdown","text":"Connect a Linux SSH terminal first. Use a unique profile name and one terminal per node. This list refreshes automatically."}));
-        } else {
-            let hosts = self.hosts.keys().map(|n| option(n)).collect::<Vec<_>>();
-            let disks = self.disks.iter().map(|m| option(m)).collect::<Vec<_>>();
-            let opacity = (10..=100)
-                .step_by(5)
-                .map(|v| json!({"label":format!("{v}%"),"value":v.to_string()}))
-                .collect::<Vec<_>>();
-            let endpoint = format!(
-                "{}@{} · port {}",
-                self.draft["username"].as_str().unwrap_or(""),
-                self.draft["host"].as_str().unwrap_or(""),
-                self.draft["port"]
-            );
-            let busy = self.scan.is_some() || self.pending.is_some();
-            controls.extend([
-       json!({"kind":"select","id":"host","label":"SSH host","value":self.selected,"options":hosts,"disabled":self.pending.is_some()}),
-       json!({"kind":"statusBadge","label":endpoint,"text":endpoint,"tone":"info"}),
-            ]);
-            if self.draft["identityFile"]
-                .as_str()
-                .is_some_and(|path| !path.is_empty())
-            {
-                controls.push(json!({"kind":"button","id":"autoKey","label":"Use automatic SSH key instead of saved key","disabled":busy}));
-            } else {
-                controls.push(json!({"kind":"markdown","text":"SSH key · Automatic (OpenSSH config, agent or default keys)"}));
-            }
-            controls.extend([
-       json!({"kind":"text","id":"knownHostsFile","label":"Known hosts file (optional)","placeholder":"Use OpenSSH known_hosts","value":self.draft["knownHostsFile"].as_str().unwrap_or("")}),
-       json!({"kind":"button","id":"scan","label":"Load disks","disabled":busy}),
-       json!({"kind":"select","id":"disk","label":"Disk","value":self.draft["mount"],"options":disks,"disabled":busy}),
-       json!({"kind":"select","id":"opacity","label":"Overlay opacity · all hosts","value":self.opacity.to_string(),"options":opacity}),
-       json!({"kind":"button","id":"save","label":"Save and monitor","disabled":busy}),
-       ]);
+            controls.push(json!({"kind":"markdown","text":"Loading settings…"}));
+        } else if self.ready && self.hosts.is_empty() {
+            controls.push(json!({"kind":"emptyState","icon":"server","label":"Connect a Linux SSH host",
+                "description":"Use a unique profile name and one terminal per host. This list refreshes automatically."}));
+        } else if self.ready {
+            controls.push(self.editor());
         }
         if !self.notice.is_empty() {
-            controls.push(json!({"kind":"markdown","text":self.notice}));
+            controls.push(json!({"kind":"readout","id":"notice","icon":"info","text":self.notice}));
         }
-        if let Some(saved) = self.saved["hosts"].as_object() {
-            for (i, (name, c)) in saved.iter().take(100).enumerate() {
-                controls.push(json!({"kind":"button","id":format!("remove-{i}"),"label":format!("Stop monitoring  ·  {name}  ·  {}",c["mount"].as_str().unwrap_or("/")),"disabled":self.pending.is_some()}));
-            }
+        if let Some(saved) = self.saved_profiles() {
+            controls.push(saved);
         }
-        let schema = json!({"kind":"form","title":"SSH Glass Settings","description":"Load disks and monitoring use a separate OpenSSH connection. Verify the host key first. Never enter a password here.","sections":[{"id":"profiles","controls":controls}]});
+        let schema = json!({"kind":"form","componentVersion":1,"title":"SSH Glass Settings",
+            "description":"Verify the host key in OpenSSH before monitoring. SSH Glass uses a separate connection.",
+            "sections":[{"id":"profiles","controls":controls}]});
         if self.last != schema {
             register("tab", TAB, schema.clone())?;
             self.last = schema;
@@ -347,13 +422,16 @@ impl Settings {
                 cfg["opacity"] = json!(self.opacity);
                 self.save(cfg)?;
             }
+            ("click", "prev") => self.page = self.page.saturating_sub(1),
+            ("click", "next") => self.page += 1,
             ("click", remove) if remove.starts_with("remove-") => {
                 let mut cfg = self.saved.clone();
                 if let Some(index) = remove[7..].parse::<usize>().ok()
                     && let Some(map) = cfg["hosts"].as_object_mut()
-                    && let Some(name) = map.keys().nth(index).cloned()
+                    // A stale click must not remove a different host after a list change.
+                    && map.keys().nth(index).is_some_and(|name| name == value)
                 {
-                    map.remove(&name);
+                    map.remove(value);
                     self.save(cfg)?;
                 }
             }
@@ -369,6 +447,67 @@ mod tests {
     fn change(s: &mut Settings, id: &str, value: &str) {
         s.event(&json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,"type":"change","controlId":id,"value":value}})).unwrap();
     }
+
+    #[test]
+    fn editor_keeps_actions_compact_and_together() {
+        let s = Settings {
+            draft: json!({"identityFile":"private-key-path"}),
+            ..Settings::default()
+        };
+        let editor = s.editor();
+        assert_eq!(editor["kind"], "columns");
+        let cards = &editor["children"];
+        let key = &cards[0]["children"][2]["children"][1];
+        assert_eq!(key["id"], "autoKey");
+        assert!(!editor.to_string().contains("private-key-path"));
+        let actions = &cards[1]["children"][2];
+        assert_eq!(actions["kind"], "row");
+        assert_eq!(actions["children"][0]["id"], "scan");
+        assert_eq!(actions["children"][1]["id"], "save");
+        for button in [key, &actions["children"][0], &actions["children"][1]] {
+            assert_eq!(button["size"], "small");
+        }
+    }
+
+    #[test]
+    fn saved_rows_show_full_paths_on_hover_and_stop_only_the_named_host() {
+        let path = "/mnt/用於備份的掛載點/weekly-snapshots/2026";
+        let mut s = Settings {
+            ready: true,
+            saved: json!({"hosts":{}}),
+            ..Settings::default()
+        };
+        for n in 0..=PAGE_SIZE {
+            s.saved["hosts"][format!("node{n:02}")] = json!({"mount":path});
+        }
+        let click = |s: &mut Settings, id: &str, value: &str| {
+            s.event(
+                &json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,
+                "type":"click","controlId":id,"value":value}}),
+            )
+            .unwrap();
+        };
+        click(&mut s, "next", "");
+        let saved = s.saved_profiles().unwrap();
+        let row = &saved["children"][0]["children"];
+        let mount = &row[0]["children"][3];
+        assert_eq!(mount["tooltip"], path);
+        assert!(mount["text"].as_str().unwrap().contains('…'));
+        let stop = &row[1];
+        assert_eq!(stop["label"], "Stop");
+        let id = stop["id"].as_str().unwrap();
+        click(&mut s, id, "node00");
+        assert!(s.pending.is_none());
+        let name = stop["value"].as_str().unwrap();
+        click(&mut s, id, name);
+        let saved = s.pending.clone().unwrap();
+        assert!(saved["hosts"].get(name).is_none());
+        assert_eq!(saved["hosts"]["node00"]["mount"], path);
+        s.response("verify-0", &json!({"status":"ok","value":saved}))
+            .unwrap();
+        assert_eq!(s.page, 0);
+    }
+
     #[test]
     fn profiles_follow_endpoints_and_isolate_drafts() {
         let mut s = Settings::default();

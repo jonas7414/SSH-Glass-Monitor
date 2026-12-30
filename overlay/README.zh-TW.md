@@ -4,18 +4,22 @@
 
 用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-[下載 Windows x64 v0.2.5](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.5/SSH-Glass-0.2.5-Windows-x64.zip)
-
-![舊版 0.2.0 設定頁，新版已移除私鑰輸入欄](evidence/reopened.png)
+[下載 Windows x64 v0.2.6](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.6/SSH-Glass-0.2.6-Windows-x64.zip)
 
 ## 安裝到 OxideTerm 2.7.0-beta.2
 
 1. 確認 Windows OpenSSH Client 能透過金鑰或 SSH Agent 直接登入 Linux，並已在 OpenSSH 的 known_hosts 驗證主機金鑰。插件無法沿用 OxideTerm 儲存的密碼與信任紀錄。
 2. 先停用舊版。在 **Plugin Manager → Installed → Open Directory** 建立 `io.github.oxide-hud` 資料夾，將 Windows ZIP 解壓到裡面，確認第一層就有 `plugin.json`。按 **Refresh**，確認權限並啟用 **SSH Glass Monitor**。
-3. 連線到 Linux SSH 主機。請使用唯一的連線名稱，每個節點開一個終端。首次啟用會自動開啟 **SSH Glass Settings**，之後可從側欄 **SSH Glass** 進入。beta.2 的一般插件詳情頁無法嵌入動態選單，因此使用插件分頁。
-4. 選 **SSH host**。自動選擇 SSH 金鑰，僅需視情況指定自訂 known_hosts 路徑。按 **Load disks**，選 **Disk**，調整所有主機共用的 **Overlay opacity**（10% 到 100%）。按 **Save and monitor** 後切回終端。每台主機可各自設定，按 **Stop monitoring** 可移除該筆設定。
+3. 連線到 Linux SSH 主機。請使用唯一的連線名稱，每個節點開一個終端。首次啟用會自動開啟 **SSH Glass Settings**，之後可從側欄 **SSH Glass → Settings** 進入。beta.2 的一般插件詳情頁無法嵌入動態選單，因此使用插件分頁。
+4. 選 **SSH host**。自動選擇 SSH 金鑰，僅需視情況指定自訂 known_hosts 路徑。按 **Load disks**，選 **Disk**，調整所有主機共用的 **Opacity**（10% 到 100%）。按 **Save & monitor** 後切回終端。每台主機可各自設定，按 **Stop** 可移除該筆設定。
 
 **beta.2 匯入限制** — 原版 Linux 測試兩次都能預覽 ZIP，但按 Install 後會停在安裝中，請使用上面的解壓方式。從 0.1.0 升級請重新選主機，新版不讀取舊的 hud.json。
+
+## 設定頁
+
+**Connection** 和 **Overlay** 在窄視窗會自動排成單欄。**Saved hosts** 每頁顯示 8 台主機。滑鼠移到縮短的名稱或路徑可查看全文。**Connected** 表示 OxideTerm 中有相符的 SSH 工作階段。按 **Stop** 只會移除該主機的監控設定，原有 SSH 連線會保留。
+
+![在 OxideTerm Linux beta.2 以測試版插件與模擬主機資料顯示的設定頁](evidence/settings.png)
 
 ## 直接切換磁碟
 
@@ -37,7 +41,7 @@
 
 讀取磁碟和監控時，插件會比對 `%USERPROFILE%\.ssh\config` 的 IdentityFile。支援明確的 Host 或 HostName 指向該位址的簡單別名，若有 User、Port 也須相符。支援絕對路徑和 ~/ 路徑。略過萬用字元與 Match 區段。遇到 Include、多把金鑰衝突或無相符設定，交由 OpenSSH 使用 Agent 或預設金鑰。插件不掃描私鑰，也不執行設定檔中的指令。仍須由 OpenSSH 驗證主機指紋。
 
-OxideTerm beta.2 會隱藏已存的金鑰路徑，因此無法使用只存在 OxideTerm 的金鑰。0.2.0 手動指定的路徑會保留。若要改用自動模式，按 **Use automatic SSH key instead of saved key** 再按 **Save and monitor**。上方設定頁截圖為舊版介面。
+OxideTerm beta.2 會隱藏已存的金鑰路徑，因此無法使用只存在 OxideTerm 的金鑰。0.2.0 手動指定的路徑會保留。若要改用自動模式，按 **Use auto key** 再按 **Save & monitor**。
 
 ## 運作方式
 

@@ -4,18 +4,22 @@
 
 Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.5 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.5/SSH-Glass-0.2.5-Windows-x64.zip)
-
-![Earlier 0.2.0 settings on Linux beta.2, before automatic key selection](evidence/reopened.png)
+[Download v0.2.6 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.6/SSH-Glass-0.2.6-Windows-x64.zip)
 
 ## Install on OxideTerm 2.7.0-beta.2
 
 1. Install Windows OpenSSH Client. You need direct, non-interactive key or agent access and a verified host key in OpenSSH’s known_hosts. OxideTerm’s stored passwords and trust decisions are separate.
 2. Disable any previous version. In **Plugin Manager → Installed → Open Directory**, create `io.github.oxide-hud` and extract the Windows ZIP into it. Check that `plugin.json` sits directly in this folder. Use **Refresh** and enable **SSH Glass Monitor**. Review the native process permissions before enabling.
-3. Connect to a Linux SSH profile with a unique name and one terminal. **SSH Glass Settings** opens on first activation. Reopen it from **SSH Glass** in the sidebar. This is a plugin tab. Beta.2 does not expose dynamic controls on the generic plugin details page.
-4. Select **SSH host**. SSH key selection is automatic. Only a custom known_hosts path is optional. Click **Load disks**, select **Disk** and set **Overlay opacity** (10–100%, shared by all hosts). Click **Save and monitor**, then switch back to the terminal. Repeat for each host. Use **Stop monitoring** to remove a saved profile.
+3. Connect to a Linux SSH profile with a unique name and one terminal. **SSH Glass Settings** opens on first activation. Reopen it from **SSH Glass → Settings** in the sidebar. This is a plugin tab. Beta.2 does not expose dynamic controls on the generic plugin details page.
+4. Select **SSH host**. SSH key selection is automatic. Only a custom known_hosts path is optional. Click **Load disks**, select **Disk** and set **Opacity** (10–100%, shared by all hosts). Click **Save & monitor**, then switch back to the terminal. Repeat for each host. Use **Stop** to remove a saved profile.
 
 **Beta.2 import issue** — Import Package recognized the ZIP preview but stalled on Install in both Linux tests. Use the directory method above. Upgrading from 0.1.0 requires selecting your hosts again. The plugin ignores the old hud.json.
+
+## Settings
+
+**Connection** and **Overlay** stack in narrow windows. **Saved hosts** lists eight profiles per page. Hover over a shortened name or path to see the full text. **Connected** means OxideTerm has a matching SSH session. **Stop** removes only that monitoring profile and leaves the SSH session open.
+
+![Settings on OxideTerm Linux beta.2 using a test build and simulated host data](evidence/settings.png)
 
 ## Switch disks on the overlay
 
@@ -37,7 +41,7 @@ The overlay starts at the top right below the tabs. **Drag the six-dot handle** 
 
 Both **Load disks** and monitoring look for one matching IdentityFile in `%USERPROFILE%\.ssh\config`. Use a literal Host or a simple HostName alias matching the session address, with matching User and Port when specified. Absolute and ~/ paths are supported. Wildcards and Match blocks are skipped. Include, conflicting keys or no match leave authentication to OpenSSH's agent and default keys. SSH Glass does not scan private keys or execute config commands. Verify the host fingerprint in OpenSSH first.
 
-OxideTerm beta.2 hides its saved key paths. A key available only in OxideTerm cannot be reused. Existing 0.2.0 overrides are preserved until you click **Use automatic SSH key instead of saved key** and **Save and monitor**. The settings screenshot above shows the older UI.
+OxideTerm beta.2 hides its saved key paths. A key available only in OxideTerm cannot be reused. Existing 0.2.0 overrides are preserved until you click **Use auto key** and **Save & monitor**.
 
 ## How it works
 
