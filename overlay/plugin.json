@@ -1,9 +1,9 @@
 {
   "id": "io.github.oxide-hud",
   "name": "SSH Glass Monitor",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
-  "description": "Windows overlay for configured Linux SSH hosts. Uses a separate OpenSSH connection per visible session. Configure hud.json before use.",
+  "description": "Open SSH Glass Settings to select a connected Linux host, disk and opacity. Uses a separate Windows OpenSSH connection.",
   "engines": {
     "oxideterm": "=2.7.0-beta.2"
   },
@@ -13,12 +13,31 @@
   },
   "permissions": {
     "capabilities": [
-      "sessions.read"
+      "sessions.read",
+      "ui.write",
+      "plugin.settings.write"
     ]
   },
   "author": "jonas7414",
   "tags": [
     "host-tools"
   ],
-  "repository": "https://github.com/jonas7414/oxideterm-server-status-bar"
+  "repository": "https://github.com/jonas7414/oxideterm-server-status-bar",
+  "contributes": {
+    "tabs": [
+      {
+        "id": "glass-settings",
+        "title": "SSH Glass Settings",
+        "icon": "settings"
+      }
+    ],
+    "sidebarPanels": [
+      {
+        "id": "glass-panel",
+        "title": "SSH Glass",
+        "icon": "activity",
+        "position": "top"
+      }
+    ]
+  }
 }

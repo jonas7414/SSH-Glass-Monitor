@@ -1,39 +1,29 @@
-# SSH Glass Monitor 0.1.0
+# SSH Glass Monitor for OxideTerm
 
 [English](README.md) · **繁體中文**
 
-Windows x64 測試版，適用官方 OxideTerm 2.7.0-beta.2 和遠端 Linux。完全獨立於舊版 A/B 修補檔。安裝包不含 OxideTerm 主程式，也不會替換它。
+用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-## 安裝
+[下載 Windows x64 v0.2.0](https://github.com/jonas7414/oxideterm-server-status-bar/releases/download/v0.2.0/SSH-Glass-0.2.0-Windows-x64.zip)
 
-1. 確認 Windows 已安裝 OpenSSH Client，並且能用 ssh-agent 或金鑰免互動登入。只適用可直接連線的 Linux 主機。先用 Windows OpenSSH 驗證主機金鑰，核對指紋後加入 known_hosts。OxideTerm 記住的主機金鑰、密碼或私鑰不會自動共用。不要停用主機驗證。
-2. 完整解壓縮到 `%APPDATA%\OxideTerm\plugins\io.github.oxide-hud\`。確認 plugin.json 直接放在該資料夾內。升級時先備份 hud.json。
-3. 在該資料夾開 PowerShell，執行 `./Configure.ps1`。每個要監控的 SSH 主機各執行一次。輸入與分頁和連線設定完全相同的名稱、主機、使用者、連接埠，以及可選的金鑰檔路徑、掛載點與不透明度。請勿輸入密碼。也可直接編輯 hud.json。設定工具只寫入自己的 hud.json。
-4. 在 Plugin Manager 的 Installed 按 Refresh，啟用 SSH Glass Monitor。這是本機 Rust 程序，需信任插件及允許 sessions.read。保持終端分頁名稱和主機名稱標籤一致。約 4 至 8 秒後開始顯示。可關閉 Monitor。移除時先停用，再移除 io.github.oxide-hud。
-5. 要改 Disk 可重跑設定工具或修改 mount。設定每兩秒讀取，請使用 UTF-8。腳本若被組織原則限制，直接編輯設定即可。
+![原版 Linux beta.2 設定頁實測](evidence/reopened.png)
 
-## 設定範例
+## 安裝到 OxideTerm 2.7.0-beta.2
 
-```json
-{
-  "opacity": 65,
-  "hosts": {
-    "web-01": {
-      "host": "192.0.2.10",
-      "port": 22,
-      "username": "dev",
-      "identityFile": "C:/Users/USER/.ssh/id_ed25519",
-      "mount": "/data"
-    }
-  }
-}
-```
+1. 確認 Windows OpenSSH Client 能透過金鑰或 SSH Agent 直接登入 Linux，並已在 OpenSSH 的 known_hosts 驗證主機金鑰。插件無法沿用 OxideTerm 儲存的密碼與信任紀錄。
+2. 先停用舊版。在 **Plugin Manager → Installed → Open Directory** 建立 `io.github.oxide-hud` 資料夾，將 Windows ZIP 解壓到裡面，確認第一層就有 `plugin.json`。按 **Refresh**，確認權限並啟用 **SSH Glass Monitor**。
+3. 連線到 Linux SSH 主機。請使用唯一的連線名稱，每個節點開一個終端。首次啟用會自動開啟 **SSH Glass Settings**，之後可從側欄 **SSH Glass** 進入。beta.2 的一般插件詳情頁無法嵌入動態選單，因此使用插件分頁。
+4. 選 **SSH host**。可選填私鑰和 known_hosts 的檔案路徑。按 **Load disks**，選 **Disk**，調整所有主機共用的 **Overlay opacity**（10% 到 100%）。按 **Save and monitor** 後切回終端。每台主機可各自設定，按 **Stop monitoring** 可移除該筆設定。
 
-opacity 控制背景不透明度，範圍 10–100。使用 SSH Agent 或預設金鑰可移除 identityFile。可選 knownHostsFile 指定已驗證的主機金鑰清單。空白 hosts 不發起連線。若看不到浮窗，先確認名稱唯一、端點完全相符，並在 PowerShell 測試下面的命令，請代換範例值。使用 Agent 可略去 -i 及其路徑。
+**beta.2 匯入限制** — 原版 Linux 測試兩次都能預覽 ZIP，但按 Install 後會停在安裝中，請使用上面的解壓方式。從 0.1.0 升級請重新選主機，新版不讀取舊的 hud.json。
 
-```powershell
-ssh.exe -F none -T -o BatchMode=yes -o StrictHostKeyChecking=yes -p 22 -i C:/Users/USER/.ssh/id_ed25519 dev@192.0.2.10 "uname -s"
-```
+## 運作方式
+
+Rust 原生插件透過 `sessions.read` 比對工作階段、`ui.write` 建立設定頁，並用 `plugin.settings.write` 保存設定。讀取磁碟會短暫連線。每個可見且已設定的終端會額外建立一條 SSH 連線，每三秒取樣。請維持分頁標題與連線名稱一致。可以關閉 Monitor 面板。
+
+![Wine 下的兩個 Win32 測試視窗](evidence/windows-020.png)
+
+設定頁使用原版 Linux beta.2 搭配測試版插件驗證。浮窗使用 Wine 和 Win32 測試宿主驗證，尚未完成原生 Windows 端到端測試。
 
 ## 行為與限制
 
@@ -42,7 +32,7 @@ ssh.exe -F none -T -o BatchMode=yes -o StrictHostKeyChecking=yes -p 22 -i C:/Use
 - 右下角浮層為 282 × 150 實體像素，背景透明可調，點擊穿透，不占用終端版面。磁碟顯示根目錄或 df 列出的 /dev 掛載點。網路速率加總非 lo 介面，虛擬網卡可能重複計算。Windows 高 DPI、多螢幕和原生 Windows 主程式整合尚未實測。
 - beta.2 的 hostTools.runExtension 在 Linux 測試中兩次逾時，這一版沒有請求 host_tools.custom.execute。Windows 版本使用系統 OpenSSH，請留意本機程序的作業系統權限。
 
-## 驗證範圍
+## 0.1.0 歷史測試
 
 - 官方未修改 Linux beta.2，兩個本機 SSH 端點。使用相同 Rust 監控邏輯的 Linux 測試版，以 X11 讀取視窗，另用測試顯示器繪圖。使用 Move to New Window 拉出 alpha，beta 留在主視窗。兩邊各自持續更新。見 evidence/detached.png 和 detached-live.png。
 - Windows x64 發行執行檔在 Wine 10 下搭配 Windows OpenSSH。Win32 測試宿主回放自官方 Linux beta.2 取得的 sessions.getTree 資料，實際取樣來自兩條 SSH 連線。兩者共用同一台 Linux 測試機，因此 CPU 等數值接近。beta 的 /data 與 /backup pool 是測試服務提供的額外 df 資料。

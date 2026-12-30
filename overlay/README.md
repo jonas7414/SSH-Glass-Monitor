@@ -1,41 +1,29 @@
-# SSH Glass Monitor 0.1.0
+# SSH Glass Monitor for OxideTerm
 
 **English** · [繁體中文](README.zh-TW.md)
 
-This Windows x64 preview monitors remote Linux hosts in OxideTerm 2.7.0-beta.2. It leaves your OxideTerm installation unchanged.
+Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-## Installation
+[Download v0.2.0 for Windows x64](https://github.com/jonas7414/oxideterm-server-status-bar/releases/download/v0.2.0/SSH-Glass-0.2.0-Windows-x64.zip)
 
-1. Install Windows OpenSSH Client. Verify the server fingerprint before adding the key to `known_hosts`. You need direct access with a key or SSH agent. OpenSSH has its own host keys and authentication settings, separate from OxideTerm.
-2. Extract the package to `%APPDATA%\OxideTerm\plugins\io.github.oxide-hud\`. Check that `plugin.json` is directly inside that folder. Back up `hud.json` before upgrading.
-3. Open PowerShell in the plugin folder and run `.\Configure.ps1` once per SSH profile. Enter the exact profile name, endpoint, username and port. You can also specify a key file, mount point and opacity. Never enter a password. The script writes only to `hud.json`. If scripts are restricted, edit the UTF-8 file directly.
-4. In **Plugin Manager → Installed**, select **Refresh** and enable **SSH Glass Monitor**. Review the native process and the `sessions.read` permission. Open a matching tab and allow 4–8 seconds for the first reading. You can close the Monitor sidebar.
-5. To change disks, run the script again or edit `mount`. The plugin reads settings every two seconds. To uninstall, disable the plugin and remove its folder.
+![Settings in the official Linux beta.2 test environment](evidence/reopened.png)
 
-## Configuration example
+## Install on OxideTerm 2.7.0-beta.2
 
-```json
-{
-  "opacity": 65,
-  "hosts": {
-    "web-01": {
-      "host": "192.0.2.10",
-      "port": 22,
-      "username": "dev",
-      "identityFile": "C:/Users/USER/.ssh/id_ed25519",
-      "mount": "/data"
-    }
-  }
-}
-```
+1. Install Windows OpenSSH Client. You need direct, non-interactive key or agent access and a verified host key in OpenSSH’s known_hosts. OxideTerm’s stored passwords and trust decisions are separate.
+2. Disable any previous version. In **Plugin Manager → Installed → Open Directory**, create `io.github.oxide-hud` and extract the Windows ZIP into it. Check that `plugin.json` sits directly in this folder. Use **Refresh** and enable **SSH Glass Monitor**. Review the native process permissions before enabling.
+3. Connect to a Linux SSH profile with a unique name and one terminal. **SSH Glass Settings** opens on first activation. Reopen it from **SSH Glass** in the sidebar. This is a plugin tab. Beta.2 does not expose dynamic controls on the generic plugin details page.
+4. Select **SSH host**. Optionally supply private key and known_hosts file paths. Click **Load disks**, select **Disk** and set **Overlay opacity** (10–100%, shared by all hosts). Click **Save and monitor**, then switch back to the terminal. Repeat for each host. Use **Stop monitoring** to remove a saved profile.
 
-Set background opacity from 10 to 100. Omit `identityFile` to use an agent or default keys. Use `knownHostsFile` to specify a verified host key list. An empty `hosts` object opens no connections.
+**Beta.2 import issue** — Import Package recognized the ZIP preview but stalled on Install in both Linux tests. Use the directory method above. Upgrading from 0.1.0 requires selecting your hosts again. The plugin ignores the old hud.json.
 
-If the overlay is missing, check that the tab title matches one unique profile and that the endpoint matches exactly. Test your connection with the command below, replacing the example values. Omit `-i` and its path when using an agent.
+## How it works
 
-```powershell
-ssh.exe -F none -T -o BatchMode=yes -o StrictHostKeyChecking=yes -p 22 -i C:/Users/USER/.ssh/id_ed25519 dev@192.0.2.10 "uname -s"
-```
+The native Rust plugin requests `sessions.read`, `ui.write` and `plugin.settings.write` for session matching, controls and persistent plugin storage. Loading disks starts a short OpenSSH connection. Each configured visible session uses a separate SSH login for a fixed sampling script every three seconds. Keep the tab title identical to the profile name. The Monitor panel may stay closed.
+
+![Win32 fixture under Wine with two independent disks](evidence/windows-020.png)
+
+The screenshots show the official Linux beta with a test build and Win32 test windows under Wine. Native Windows end-to-end verification is pending.
 
 ## Behavior and limits
 
@@ -44,7 +32,7 @@ ssh.exe -F none -T -o BatchMode=yes -o StrictHostKeyChecking=yes -p 22 -i C:/Use
 - The 282 × 150 pixel overlay keeps 60 seconds of history per node, connection and terminal ID. Stale readings disappear. Disk usage covers the root filesystem and mounts backed by devices under `/dev`. Network rates sum all interfaces except `lo`, so virtual interfaces can double-count traffic.
 - The beta.2 `hostTools.runExtension` API timed out twice in Linux tests. This version uses system OpenSSH and does not request `host_tools.custom.execute`. Review native plugins carefully because they run with your local user permissions.
 
-## Test coverage
+## Earlier 0.1.0 tests
 
 - [Detached tabs](evidence/detached-live.png) on official Linux beta.2 used the Rust sampler with an X11 test renderer and two local SSH endpoints. Both sessions kept updating independently.
 - [Win32 test windows](evidence/two.png) under Wine 10 used Windows OpenSSH and session metadata captured from Linux beta.2. Both connections reached the same Linux test machine. The test service added synthetic `/data` and `/backup pool` rows for [disk selection](evidence/disk.png).

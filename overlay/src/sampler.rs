@@ -12,7 +12,7 @@ impl Drop for Worker {
         let _ = self.child.wait();
     }
 }
-fn matches(node: &Value, cfg: &Value) -> bool {
+pub(super) fn matches(node: &Value, cfg: &Value) -> bool {
     ["host", "username"].iter().all(|&k| {
         node[k].as_str().is_some_and(|s| {
             !s.is_empty()
@@ -73,48 +73,7 @@ pub fn sync(shared: &Shared, workers: &mut HashMap<Key, Worker>, tree: &Value, c
     }
 }
 fn spawn(shared: Shared, key: Key, cfg: Value) -> io::Result<Worker> {
-    #[cfg(windows)]
-    let mut cmd = {
-        use std::os::windows::process::CommandExt;
-        let root = std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?;
-        let mut c = Command::new(std::path::PathBuf::from(root).join("System32/OpenSSH/ssh.exe"));
-        c.creation_flags(0x08000000);
-        c
-    };
-    #[cfg(not(windows))]
-    let mut cmd = Command::new("/usr/bin/ssh");
-    cmd.args([
-        "-F",
-        "none",
-        "-T",
-        "-n",
-        "-oBatchMode=yes",
-        "-oStrictHostKeyChecking=yes",
-        "-oUpdateHostKeys=no",
-        "-oConnectTimeout=6",
-        "-oServerAliveInterval=5",
-        "-oServerAliveCountMax=2",
-        "-oForwardAgent=no",
-        "-oClearAllForwardings=yes",
-    ]);
-    if let Some(path) = cfg["identityFile"].as_str().filter(|s| !s.is_empty()) {
-        cmd.args(["-oIdentitiesOnly=yes", "-i", path]);
-    }
-    if let Some(path) = cfg["knownHostsFile"]
-        .as_str()
-        .filter(|s| !s.is_empty() && !s.contains(['"', '\r', '\n']))
-    {
-        cmd.arg(format!(
-            "-oUserKnownHostsFile=\"{}\"",
-            path.replace('\\', "/")
-        ));
-    }
-    let mut child = cmd
-        .arg("-p")
-        .arg(cfg["port"].to_string())
-        .arg("-l")
-        .arg(cfg["username"].as_str().unwrap())
-        .arg(cfg["host"].as_str().unwrap())
+    let mut child = ssh(&cfg)?
         .arg(include_str!("sample.sh").replace("\r\n", "\n"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -180,4 +139,105 @@ fn require_endpoint_match() {
     let mut bad = a.clone();
     bad["host"] = json!("-option");
     assert!(!matches(&bad, &bad));
+}
+
+fn ssh(cfg: &Value) -> io::Result<Command> {
+    if !matches(cfg, cfg) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        let root = std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?;
+        let mut c = Command::new(std::path::PathBuf::from(root).join("System32/OpenSSH/ssh.exe"));
+        c.creation_flags(0x08000000);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = Command::new("/usr/bin/ssh");
+    cmd.args([
+        "-F",
+        "none",
+        "-T",
+        "-n",
+        "-oBatchMode=yes",
+        "-oStrictHostKeyChecking=yes",
+        "-oUpdateHostKeys=no",
+        "-oConnectTimeout=6",
+        "-oServerAliveInterval=5",
+        "-oServerAliveCountMax=2",
+        "-oForwardAgent=no",
+        "-oClearAllForwardings=yes",
+    ]);
+    if let Some(path) = cfg["identityFile"].as_str().filter(|s| !s.is_empty()) {
+        cmd.args(["-oIdentitiesOnly=yes", "-i", path]);
+    }
+    if let Some(path) = cfg["knownHostsFile"]
+        .as_str()
+        .filter(|s| !s.is_empty() && !s.contains(['"', '\r', '\n']))
+    {
+        cmd.arg(format!(
+            "-oUserKnownHostsFile=\"{}\"",
+            path.replace('\\', "/")
+        ));
+    }
+    cmd.arg("-p")
+        .arg(cfg["port"].to_string())
+        .arg("-l")
+        .arg(cfg["username"].as_str().unwrap())
+        .arg(cfg["host"].as_str().unwrap());
+    Ok(cmd)
+}
+pub struct Scan {
+    child: Child,
+    data: mpsc::Receiver<Vec<String>>,
+    start: Instant,
+}
+impl Drop for Scan {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl Scan {
+    pub fn begin(cfg: &Value) -> io::Result<Self> {
+        let mut child=ssh(cfg)?.arg(r#"LC_ALL=C df -P -k | awk 'NR>1 && ($1 ~ /^\/dev\// || $6=="/"){print substr($0,index($0," "$6)+1)}'"#)
+        .stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn()?;
+        let output = child.stdout.take().unwrap();
+        let (tx, data) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut mounts = Vec::new();
+            for path in io::BufReader::new(output.take(65536))
+                .lines()
+                .map_while(Result::ok)
+            {
+                if path.starts_with('/')
+                    && path.len() <= 240
+                    && !path.contains(char::is_control)
+                    && !mounts.contains(&path)
+                {
+                    mounts.push(path)
+                }
+                if mounts.len() == 128 {
+                    break;
+                }
+            }
+            let _ = tx.send(mounts);
+        });
+        Ok(Self {
+            child,
+            data,
+            start: Instant::now(),
+        })
+    }
+    pub fn poll(&mut self) -> Option<Vec<String>> {
+        if self.start.elapsed() > Duration::from_secs(12) {
+            return Some(vec![]);
+        }
+        match self.child.try_wait() {
+            Ok(None) => None,
+            Ok(Some(code)) if code.success() => self.data.try_recv().ok(),
+            _ => Some(vec![]),
+        }
+    }
 }

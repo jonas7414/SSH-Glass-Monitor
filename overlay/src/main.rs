@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 mod sampler;
+mod settings;
 #[cfg(windows)]
 mod win;
 
@@ -151,6 +152,7 @@ fn run() -> io::Result<()> {
         }
     });
     let mut active = false;
+    let mut ui = settings::Settings::default();
     let mut next = Instant::now();
     let mut seq = 0u64;
     let mut workers = HashMap::new();
@@ -186,21 +188,17 @@ fn run() -> io::Result<()> {
             if !active {
                 continue;
             }
-            let val = if r["status"] == "ok" {
-                &r["value"]
-            } else {
-                &Value::Null
-            };
             if id == tree_id {
                 tree_id.clear();
-                let cfg: Value = std::env::current_exe()
-                    .ok()
-                    .and_then(|p| std::fs::read(p.parent()?.join("../hud.json")).ok())
-                    .and_then(|b| {
-                        serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b)).ok()
-                    })
-                    .unwrap_or_default();
-                sampler::sync(&shared, &mut workers, val, &cfg);
+                let tree = if r["status"] == "ok" {
+                    &r["value"]
+                } else {
+                    &Value::Null
+                };
+                ui.refresh(tree)?;
+                sampler::sync(&shared, &mut workers, tree, &ui.saved);
+            } else {
+                ui.response(id, r)?;
             }
             continue;
         }
@@ -213,13 +211,16 @@ fn run() -> io::Result<()> {
             "activate"
                 if !active
                     && k["manifest"]["id"] == "io.github.oxide-hud"
-                    && ["sessions.read"].iter().all(|cap| {
-                        k["permissions"]["capabilities"]
-                            .as_array()
-                            .is_some_and(|a| a.iter().any(|v| v == cap))
-                    }) =>
+                    && ["sessions.read", "ui.write", "plugin.settings.write"]
+                        .iter()
+                        .all(|cap| {
+                            k["permissions"]["capabilities"]
+                                .as_array()
+                                .is_some_and(|a| a.iter().any(|v| v == cap))
+                        }) =>
             {
                 active = true;
+                ui.start()?;
                 #[cfg(windows)]
                 win::start(shared.clone());
                 next = Instant::now() + Duration::from_millis(500);
@@ -227,7 +228,10 @@ fn run() -> io::Result<()> {
                 json!({"activated":true})
             }
             "health" => json!({"ok":active}),
-            "sendEvent" => json!({"received":k["event"]["name"]}),
+            "sendEvent" if active => {
+                ui.event(&k["event"])?;
+                json!({"received":k["event"]["name"]})
+            }
             "kill" | "deactivate" => json!({"stopped":true}),
             _ => {
                 emit(
