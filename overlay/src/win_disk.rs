@@ -23,28 +23,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             0
         }
         WM_PAINT => {
-            let mut ps = zeroed();
-            let dc = BeginPaint(h, &mut ps);
-            let bg = CreateSolidBrush(0x39281a);
-            FillRect(
-                dc,
-                &RECT {
-                    left: 0,
-                    top: 0,
-                    right: SIZE,
-                    bottom: SIZE,
-                },
-                bg,
-            );
-            DeleteObject(bg);
-            let pen = CreatePen(PS_SOLID, 2, 0xedd3ac);
-            let old = SelectObject(dc, pen);
-            MoveToEx(dc, 5, 8, null_mut());
-            LineTo(dc, 10, 13);
-            LineTo(dc, 15, 8);
-            SelectObject(dc, old);
-            DeleteObject(pen);
-            EndPaint(h, &ps);
+            paint_target(h);
             0
         }
         _ => DefWindowProcW(h, msg, w, l),
@@ -93,7 +72,7 @@ pub unsafe fn place(hud: &mut Hud, module: HINSTANCE, multiple: bool) {
         if hud.arrow.is_null() {
             return;
         }
-        SetLayeredWindowAttributes(hud.arrow, 0, 225, LWA_ALPHA);
+        SetLayeredWindowAttributes(hud.arrow, 0, 1, LWA_ALPHA);
     }
     SetWindowPos(
         hud.arrow,
@@ -121,13 +100,14 @@ struct Popup {
     key: Key,
     title: String,
     sample: Instant,
-    items: Vec<(String, String)>,
+    items: Vec<(String, u16)>,
     selected: String,
     cursor: Option<usize>,
     first: usize,
     rows: usize,
     layer: Layer,
     alpha: u8,
+    theme: Theme,
     pos: (i32, i32),
     hud_pos: (i32, i32),
     dirty: bool,
@@ -239,11 +219,7 @@ impl Popup {
         let items: Vec<_> = {
             let s = shared.lock().unwrap();
             let series = s.stats.get(&stamp.key)?;
-            series
-                .disks
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
+            series.disks.iter().map(|(k, v)| (k.clone(), *v)).collect()
         };
         if items.len() < 2 {
             return None;
@@ -286,6 +262,7 @@ impl Popup {
             first,
             layer,
             alpha: stamp.alpha,
+            theme: stamp.theme,
             pos: (0, 0),
             hud_pos: hud.pos,
             dirty: true,
@@ -351,7 +328,7 @@ impl Popup {
             }
             for ((_, pct), latest) in self.items.iter_mut().zip(series.disks.values()) {
                 if pct != latest {
-                    pct.clone_from(latest);
+                    *pct = *latest;
                     self.dirty = true;
                 }
             }
@@ -362,7 +339,8 @@ impl Popup {
             self.pos = self.anchor(hud);
             self.dirty = true;
         }
-        if self.selected != stamp.mount || self.alpha != stamp.alpha {
+        if self.selected != stamp.mount || self.alpha != stamp.alpha || self.theme != stamp.theme {
+            self.theme = stamp.theme;
             self.selected.clone_from(&stamp.mount);
             self.alpha = stamp.alpha;
             self.dirty = true;
@@ -372,34 +350,19 @@ impl Popup {
 
     unsafe fn paint(&mut self) -> bool {
         let visible = &self.items[self.first..self.first + self.rows];
-        self.layer.paint(self.alpha, |dc| {
-            let pen = CreatePen(PS_SOLID, 2, 0xffbf62);
+        let theme = self.theme;
+        self.layer.paint(self.alpha, theme, |dc| {
+            let pen = CreatePen(PS_SOLID, 2, bgr(theme.accent));
             let old = SelectObject(dc, pen);
             for (i, (path, pct)) in visible.iter().enumerate() {
                 let y = PAD + i as i32 * ROW;
                 let selected = path == &self.selected;
-                let color = if selected { 0xffbf62 } else { 0xf7ede1 };
                 if selected {
                     MoveToEx(dc, 12, y + 14, null_mut());
                     LineTo(dc, 16, y + 18);
                     LineTo(dc, 23, y + 10);
                 }
-                let mut name: Vec<_> = path.encode_utf16().collect();
-                let mut rect = RECT {
-                    left: 32,
-                    top: y,
-                    right: 208,
-                    bottom: y + ROW,
-                };
-                SetTextColor(dc, color);
-                DrawTextW(
-                    dc,
-                    name.as_mut_ptr(),
-                    name.len() as i32,
-                    &mut rect,
-                    DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS,
-                );
-                label(dc, WIDTH - 18 - 8 * pct.len() as i32, y + 6, color, pct);
+                disk_labels(dc, 32, y + ROW / 2, theme, path, Some(*pct), selected);
             }
             SelectObject(dc, old);
             DeleteObject(pen);
@@ -414,7 +377,7 @@ impl Popup {
             } else {
                 continue;
             };
-            let tint = chart::over(0x57baff, bg, strength);
+            let tint = chart::over(theme.accent, bg, strength);
             let start = (PAD + i as i32 * ROW) as usize;
             for dy in 1..ROW - 1 {
                 let inset = 6 + (4 - dy).max(dy - ROW + 5).max(0);
@@ -426,6 +389,10 @@ impl Popup {
                 }
             }
         }
+        for (i, (_, pct)) in visible.iter().enumerate() {
+            let center = PAD + i as i32 * ROW + ROW / 2;
+            meter::draw(pixels, WIDTH as usize, center as usize, theme, Some(*pct));
+        }
         if self.items.len() > self.rows {
             let track = ROW as usize * self.rows;
             let thumb = (track * self.rows / self.items.len()).max(10);
@@ -433,7 +400,7 @@ impl Popup {
                 PAD as usize + (track - thumb) * self.first / (self.items.len() - self.rows);
             for y in start..start + thumb {
                 let idx = (y + 1) * WIDTH as usize - 5;
-                pixels[idx..idx + 2].fill(0xff79a5c1);
+                pixels[idx..idx + 2].fill(0xff000000 | theme.muted);
             }
         }
         self.dirty = false;

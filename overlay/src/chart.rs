@@ -3,7 +3,6 @@
 use std::{collections::VecDeque, time::Instant};
 
 pub type Samples = VecDeque<(Instant, [f64; 4])>;
-pub const COLORS: [u32; 4] = [0x62bfff, 0xd09eff, 0x65e7bc, 0xffca67];
 pub const W: usize = 108;
 const H: usize = 20;
 pub const LEFT: usize = 159;
@@ -42,12 +41,24 @@ impl Chart {
         &self.samples.back().unwrap().1
     }
 
-    pub fn draw(&mut self, now: Instant, pixels: &mut [u32], stride: usize, bg: u32) -> bool {
-        // Coverage zero is the background. Rebuild the 4 KiB color table
-        // only when opacity changes, instead of blending each moving pixel.
-        if self.palette.as_ref().is_none_or(|p| p[0][0] != bg) {
+    pub fn draw(
+        &mut self,
+        now: Instant,
+        pixels: &mut [u32],
+        stride: usize,
+        bg: u32,
+        colors: [u32; 4],
+    ) -> bool {
+        // Coverage 0 is the background, 255 the solid line. A theme
+        // change can affect either independently of the SSH readings.
+        if self.palette.as_ref().is_none_or(|p| {
+            p[0][0] != bg
+                || p.iter()
+                    .zip(colors)
+                    .any(|(row, c)| row[255] != 0xff000000 | c)
+        }) {
             self.palette =
-                Some(Box::new(COLORS.map(|color| {
+                Some(Box::new(colors.map(|color| {
                     std::array::from_fn(|a| over(color, bg, a as u8))
                 })));
         }
@@ -133,6 +144,7 @@ pub fn over(rgb: u32, bg: u32, alpha: u8) -> u32 {
 mod tests {
     use super::*;
     use std::time::Duration;
+    const COLORS: [u32; 4] = [0x62bfff, 0xd09eff, 0x65e7bc, 0xffca67];
     #[test]
     fn scrolls_between_samples_without_moving_labels() {
         let now = Instant::now();
@@ -140,10 +152,16 @@ mod tests {
         chart.set_samples([(now, [10.; 4]), (now + Duration::from_secs(3), [85.; 4])].into());
         let mut buffer = vec![0; 282 * 150];
         let t = now + Duration::from_secs(4);
-        assert!(chart.draw(t, &mut buffer, 282, 0));
-        assert!(!chart.draw(t, &mut buffer, 282, 0));
+        assert!(chart.draw(t, &mut buffer, 282, 0, COLORS));
+        assert!(!chart.draw(t, &mut buffer, 282, 0, COLORS));
         let first = buffer.clone();
-        assert!(chart.draw(t + Duration::from_secs_f64(1. / 30.), &mut buffer, 282, 0));
+        assert!(chart.draw(
+            t + Duration::from_secs_f64(1. / 30.),
+            &mut buffer,
+            282,
+            0,
+            COLORS
+        ));
         assert_eq!(*chart.latest(), [85.; 4]);
         let mut changed = 0;
         for (i, (a, b)) in first.iter().zip(buffer).enumerate() {
@@ -163,8 +181,8 @@ mod tests {
         chart.set_samples([(now, [50.; 4])].into());
         let mut buffer = vec![0; 282 * 150];
         for bg in [0x80050b12, 0xff0a1625, 0x80050b12] {
-            assert!(chart.draw(now, &mut buffer, 282, bg));
-            assert!(!chart.draw(now, &mut buffer, 282, bg));
+            assert!(chart.draw(now, &mut buffer, 282, bg, COLORS));
+            assert!(!chart.draw(now, &mut buffer, 282, bg, COLORS));
             for (line, color) in COLORS.into_iter().enumerate() {
                 for a in 0..=255 {
                     assert_eq!(
@@ -174,6 +192,8 @@ mod tests {
                 }
             }
         }
+        assert!(chart.draw(now, &mut buffer, 282, 0x80050b12, [0xabcdef; 4]));
+        assert_eq!(chart.palette.as_ref().unwrap()[0][255], 0xffabcdef);
     }
     #[test]
     fn new_tip_eases_without_changing_the_reading() {
@@ -183,7 +203,7 @@ mod tests {
         chart.set_samples([(start, [0.; 4]), (end, [100.; 4])].into());
         let mut buffer = vec![0; 282 * 150];
         for (ms, y) in [(0, 17), (160, 10), (320, 2)] {
-            chart.draw(end + Duration::from_millis(ms), &mut buffer, 282, 0);
+            chart.draw(end + Duration::from_millis(ms), &mut buffer, 282, 0, COLORS);
             assert!(buffer[(TOP + y) * 282 + LEFT + 105] != 0);
             assert_eq!(chart.latest()[0], 100.);
         }
@@ -196,7 +216,7 @@ mod tests {
         let end = start + Duration::from_secs(10);
         chart.set_samples([(start, [50.; 4]), (end, [50.; 4])].into());
         let mut buffer = vec![0; 282 * 150];
-        chart.draw(end, &mut buffer, 282, 0);
+        chart.draw(end, &mut buffer, 282, 0, COLORS);
         assert_eq!(buffer[(TOP + 10) * 282 + LEFT + 96], 0);
         assert!(buffer.iter().any(|px| (1..255).contains(&(px >> 24))));
         assert_eq!(over(0xffffff, 0x80000000, 0), 0x80000000);

@@ -10,8 +10,12 @@ mod cadence;
 #[cfg(any(windows, test))]
 mod chart;
 mod identity;
+#[cfg(any(windows, test))]
+mod meter;
 mod sampler;
 mod settings;
+mod theme;
+use theme::Theme;
 #[cfg(windows)]
 mod win;
 
@@ -25,22 +29,20 @@ struct Key {
 struct Series {
     prev: Option<[f64; 5]>,
     points: VecDeque<(Instant, [f64; 4])>,
-    disks: BTreeMap<String, String>,
+    disks: BTreeMap<String, u16>,
     mount: String,
     choice: Option<String>,
 }
 impl Series {
     #[cfg(any(windows, test))]
-    fn disk(&self) -> String {
-        // If an external disk is detached, show the remaining mount without
-        // replacing the user's preference when it comes back.
+    fn disk(&self) -> (&str, Option<u16>) {
+        // A single remaining mount is displayed without replacing the saved preference.
         if self.disks.len() == 1
-            && let Some((path, pct)) = self.disks.first_key_value()
+            && let Some((path, &pct)) = self.disks.first_key_value()
         {
-            return format!("{path}  {pct}");
+            return (path, Some(pct));
         }
-        let pct = self.disks.get(&self.mount).map_or("—", String::as_str);
-        format!("{}  {pct}", self.mount)
+        (&self.mount, self.disks.get(&self.mount).copied())
     }
     #[cfg(any(windows, test))]
     fn choose(&mut self, mount: String) {
@@ -57,14 +59,12 @@ impl Series {
             let tag = parts.next()?;
             if tag == "D" {
                 if let (Some(pct), Some(mount)) = (parts.next(), parts.next())
-                    && pct
-                        .strip_suffix('%')
-                        .is_some_and(|v| v.parse::<u32>().is_ok())
+                    && let Some(pct) = pct.strip_suffix('%').and_then(|v| v.parse::<u16>().ok())
                     && mount.starts_with('/')
                     && mount.len() <= 240
                     && !mount.contains(char::is_control)
                 {
-                    disks.insert(mount.to_owned(), pct.to_owned());
+                    disks.insert(mount.to_owned(), pct);
                 }
                 continue;
             }
@@ -122,6 +122,7 @@ struct State {
     targets: HashMap<String, Key>,
     stats: HashMap<Key, Series>,
     alpha: u8,
+    theme: Theme,
 }
 fn resolve(tree: &Value) -> HashMap<String, Key> {
     let mut valid = HashMap::new();
@@ -194,6 +195,8 @@ fn run() -> io::Result<()> {
     let mut next = Instant::now();
     let mut seq = 0u64;
     let mut workers = HashMap::new();
+    let mut theme_seq = 0u64;
+    let mut theme_id = String::new();
     let mut tree_id = String::new();
     loop {
         if active && Instant::now() >= next {
@@ -226,7 +229,14 @@ fn run() -> io::Result<()> {
             if !active {
                 continue;
             }
-            if id == tree_id {
+            if id == theme_id {
+                theme_id.clear();
+                if r["status"] == "ok"
+                    && let Some(theme) = Theme::from_tokens(&r["value"])
+                {
+                    shared.lock().unwrap().theme = theme;
+                }
+            } else if id == tree_id {
                 tree_id.clear();
                 let tree = if r["status"] == "ok" {
                     &r["value"]
@@ -260,6 +270,7 @@ fn run() -> io::Result<()> {
             {
                 active = true;
                 ui.start()?;
+                theme_id = settings::request_theme(theme_seq)?;
                 #[cfg(windows)]
                 win::start(shared.clone());
                 next = Instant::now() + Duration::from_millis(500);
@@ -268,7 +279,13 @@ fn run() -> io::Result<()> {
             }
             "health" => json!({"ok":active}),
             "sendEvent" if active => {
-                ui.event(&k["event"])?;
+                if k["event"]["name"] == "app.themeChanged" {
+                    // A rapid second switch invalidates any older in-flight response.
+                    theme_seq += 1;
+                    theme_id = settings::request_theme(theme_seq)?;
+                } else {
+                    ui.event(&k["event"])?;
+                }
                 json!({"received":k["event"]["name"]})
             }
             "kill" | "deactivate" => json!({"stopped":true}),
@@ -330,7 +347,7 @@ mod tests {
         s.choose("/missing".into());
         assert!(s.choice.is_none());
         s.choose("/backup pool".into());
-        assert_eq!(s.disk(), "/backup pool  84%");
+        assert_eq!(s.disk(), ("/backup pool", Some(84)));
         assert_eq!(s.points.len(), 1);
         s.update(
             &[
@@ -345,11 +362,34 @@ mod tests {
             .map(String::from),
         );
         assert_eq!(s.disks.len(), 1);
-        assert_eq!(s.disk(), "/  61%");
+        assert_eq!(s.disk(), ("/", Some(61)));
         assert_eq!(s.mount, "/backup pool");
         assert_eq!(s.points.len(), 2);
         s.choose("/".into());
         assert_eq!(s.mount, "/backup pool");
+    }
+
+    #[test]
+    fn missing_disk_is_distinct_from_zero_and_uses_the_saved_mount_on_return() {
+        let mut series = Series {
+            mount: "/backup pool".into(),
+            ..Series::default()
+        };
+        let mut data = [
+            "C 100 30",
+            "M 100 25",
+            "N 200 100",
+            "T 12",
+            "D 12% /",
+            "D 95% /data",
+            "D bad% /backup pool",
+        ]
+        .map(String::from);
+        series.update(&data);
+        assert_eq!(series.disk(), ("/backup pool", None));
+        data[6] = "D 0% /backup pool".into();
+        series.update(&data);
+        assert_eq!(series.disk(), ("/backup pool", Some(0)));
     }
 
     #[test]
@@ -361,8 +401,8 @@ mod tests {
         }
         read(&mut a, "C 200 100", "N 500 160", "T 15", "/backup pool");
         read(&mut b, "C 200 70", "N 800 100", "T 15", "/");
-        assert_eq!(a.disk(), "/backup pool  84%");
-        assert_eq!(b.disk(), "/  45%");
+        assert_eq!(a.disk(), ("/backup pool", Some(84)));
+        assert_eq!(b.disk(), ("/", Some(45)));
         assert_eq!(a.points[0].1[2], 100.);
         assert_eq!(b.points[0].1, [60., 75., 200., 0.]);
         read(&mut a, "C 5 1", "N 1 0", "T 2", "/");

@@ -1,11 +1,11 @@
-**SSH Glass Monitor 0.2.6** for Windows x64 and OxideTerm 2.7.0-beta.2 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.6/README.zh-TW.md)
+**SSH Glass Monitor 0.2.7** for Windows x64 and OxideTerm 2.7.0-beta.2 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.7/README.zh-TW.md)
 
-- **Load disks** and **Save & monitor** now sit side by side. Connection and overlay settings stack when the window gets narrow.
-- Each saved host has a connection badge, a disk path and a small **Stop** button. Hover over a shortened name or path to see the full text.
-- Existing profiles, permissions, 30 FPS chart timing and three-second SSH sampling are unchanged.
+![GitHub Dark](https://raw.githubusercontent.com/jonas7414/SSH-Glass-Monitor/v0.2.7/overlay/evidence/panel-dark.png) ![Code Light](https://raw.githubusercontent.com/jonas7414/SSH-Glass-Monitor/v0.2.7/overlay/evidence/panel-light.png)
+
+- The overlay and disk menu follow OxideTerm’s application theme. Choose **Follow system** in OxideTerm to match Windows appearance.
+- Disk usage appears as a horizontal bar followed by the exact percentage. The bar switches from the theme’s success color to warning at 70% and error at 90%.
+- Shorter paths, aligned values and a subtle outline keep the panel compact. The chart target remains 30 FPS and SSH still samples every three seconds.
 
 To upgrade, disable the plugin and extract the Windows ZIP into the existing `io.github.oxide-hud` folder under **Plugin Manager → Installed → Open Directory**. Refresh and enable the plugin. Beta.2 ZIP import can stall.
 
-![Settings on Linux beta.2 with a test build and simulated host data](https://raw.githubusercontent.com/jonas7414/SSH-Glass-Monitor/v0.2.6/overlay/evidence/settings.png)
-
-Tested the settings page in stock OxideTerm Linux beta.2 with a Linux plugin build, simulated session data and a local SSH test endpoint. Native Windows UI verification is pending.
+Theme changes were tested in stock Linux beta.2. Screenshots show the Windows plugin in a Win32 test host under Wine with simulated readings over SSH. Native Windows end-to-end verification is pending.

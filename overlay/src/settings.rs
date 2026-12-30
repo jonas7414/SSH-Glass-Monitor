@@ -23,6 +23,11 @@ fn request(id: &str, ns: &str, method: &str, args: Value) -> io::Result<()> {
         json!({"type":"callHostApi","requestId":id,"namespace":ns,"method":method,"args":args}),
     )
 }
+pub fn request_theme(seq: u64) -> io::Result<String> {
+    let id = format!("theme-{seq}");
+    request(&id, "theme", "getTokens", json!({}))?;
+    Ok(id)
+}
 fn open() -> io::Result<()> {
     request("open-glass", "ui", "openTab", json!({"tabId":TAB}))
 }
@@ -63,6 +68,13 @@ pub struct Settings {
 impl Settings {
     pub fn start(&mut self) -> io::Result<()> {
         self.opacity = 65;
+        emit(
+            None,
+            json!({"type":"registerContribution","registration":{
+                "pluginId":ID,"registrationId":"glass-theme","kind":"event-subscription",
+                "metadata":{"event":"app.themeChanged"}
+            }}),
+        )?;
         register(
             "sidebar-panel",
             PANEL,
@@ -562,8 +574,8 @@ mod tests {
             let mut state = shared.lock().unwrap();
             state.targets.insert("beta".into(), key.clone());
             let series = state.stats.entry(key).or_default();
-            series.disks.insert("/".into(), "47%".into());
-            series.disks.insert("/data".into(), "84%".into());
+            series.disks.insert("/".into(), 47);
+            series.disks.insert("/data".into(), 84);
             series.choose("/data".into());
         }
         s.sync_disks(&shared).unwrap();

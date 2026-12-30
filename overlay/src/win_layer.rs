@@ -55,22 +55,34 @@ impl Layer {
         // The DIB is selected only in this layer's DC on the GUI thread.
         unsafe { std::slice::from_raw_parts_mut(self.raw, (WIDTH * self.height) as usize) }
     }
-    pub unsafe fn paint(&mut self, alpha: u8, labels: impl FnOnce(HDC)) {
-        self.pixels().fill(0);
+    pub unsafe fn paint(&mut self, alpha: u8, theme: Theme, labels: impl FnOnce(HDC)) {
+        // GDI antialiases against this surface. Using black as a transparency
+        // key would lose black text and leave dark fringes in light themes.
+        let surface = theme.surface;
+        self.pixels().fill(surface);
         labels(self.dc);
         GdiFlush();
-        let a = alpha as u32;
-        self.bg = (a << 24) | ((10 * a / 255) << 16) | ((22 * a / 255) << 8) | (37 * a / 255);
+        self.bg = chart::over(surface, 0, alpha);
         let bg = self.bg;
         let h = self.height;
+        // A thin rim separates the translucent card from similar terminal
+        // backgrounds. Only the corners need fractional pixel coverage.
+        let edge = chart::over(theme.muted, surface, 44) & 0xffffff;
+        let rim = chart::over(edge, 0, alpha);
         for (n, px) in self.pixels().iter_mut().enumerate() {
             let x = n as i32 % WIDTH;
             let y = n as i32 / WIDTH;
-            let dx = (9 - x).max(x - WIDTH + 10).max(0);
-            let dy = (9 - y).max(y - h + 10).max(0);
-            if dx * dx + dy * dy > 81 {
-                *px = 0;
-            } else if *px & 0xffffff == 0 {
+            let dx = x.min(WIDTH - x - 1);
+            let dy = y.min(h - y - 1);
+            if dx < 10 && dy < 10 {
+                let d = ((9.5 - dx as f32).powi(2) + (9.5 - dy as f32).powi(2)).sqrt();
+                let coverage = (10.5 - d).clamp(0., 1.);
+                let border = ((d - 8.5) * 44.).clamp(0., 44.) as u8;
+                let rgb = chart::over(theme.muted, surface, border) & 0xffffff;
+                *px = chart::over(rgb, 0, (alpha as f32 * coverage) as u8);
+            } else if dx == 0 || dy == 0 {
+                *px = rim;
+            } else if *px & 0xffffff == surface {
                 *px = bg;
             } else {
                 *px |= 0xff000000;

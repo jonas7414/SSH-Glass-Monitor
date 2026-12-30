@@ -95,7 +95,8 @@ struct Stamp {
     title: String,
     alpha: u8,
     mount: String,
-    disk: String,
+    usage: Option<u16>,
+    theme: Theme,
     multiple: bool,
 }
 struct Hud {
@@ -177,16 +178,27 @@ impl Hud {
             }
             let has_arrow = !self.arrow.is_null();
             controls |= stamp.multiple != has_arrow;
-            self.layer
-                .paint(stamp.alpha, |dc| labels(dc, self.chart.latest(), &stamp));
+            self.layer.paint(stamp.alpha, stamp.theme, |dc| {
+                labels(dc, self.chart.latest(), &stamp)
+            });
+            let pixels = self.layer.pixels();
+            let row = 119 * WIDTH as usize;
+            for px in &mut pixels[row + 14..row + 268] {
+                *px = chart::over(stamp.theme.muted, *px, 48);
+            }
+            meter::draw(pixels, WIDTH as usize, 133, stamp.theme, stamp.usage);
             self.stamp = Some(stamp);
         }
         if full || frame.is_some() {
             let now = frame.unwrap_or_else(Instant::now);
             let bg = self.layer.bg;
-            repaint |= self
-                .chart
-                .draw(now, self.layer.pixels(), WIDTH as usize, bg);
+            repaint |= self.chart.draw(
+                now,
+                self.layer.pixels(),
+                WIDTH as usize,
+                bg,
+                self.stamp.as_ref().unwrap().theme.metrics,
+            );
         }
         if repaint {
             if !self.layer.present(self.h, pos, !full && !moved) {
@@ -291,12 +303,15 @@ unsafe fn run_ui(shared: Shared) {
                     continue;
                 }
                 let old = huds.get(owner).and_then(|hud| hud.stamp.as_ref());
+                let (mount, usage) = series.disk();
                 let changed = old.is_none_or(|stamp| {
                     stamp.time != *time
                         || stamp.key != *key
                         || stamp.alpha != state.alpha
                         || stamp.title != *title
-                        || stamp.mount != series.mount
+                        || stamp.mount != mount
+                        || stamp.usage != usage
+                        || stamp.theme != state.theme
                 });
                 changed.then(|| {
                     (
@@ -305,8 +320,9 @@ unsafe fn run_ui(shared: Shared) {
                             key: key.clone(),
                             title: title.clone(),
                             alpha: state.alpha,
-                            mount: series.mount.clone(),
-                            disk: series.disk(),
+                            mount: mount.into(),
+                            usage,
+                            theme: state.theme,
                             multiple: series.disks.len() > 1,
                         },
                         series.points.clone(),
@@ -347,11 +363,90 @@ unsafe fn run_ui(shared: Shared) {
         };
     }
 }
-unsafe fn label(dc: HDC, x: i32, y: i32, color: u32, s: &str) {
-    SetTextColor(dc, color);
-    let t: Vec<u16> = s.encode_utf16().collect();
-    TextOutW(dc, x, y, t.as_ptr(), t.len() as i32);
+// Keep the native click targets separate from the click-through HUD.
+// Their glyphs are painted into the HUD, so the surface behind them has
+// the same theme and opacity. A nonzero alpha keeps Win32 hit testing.
+unsafe fn paint_target(h: HWND) {
+    let mut ps = zeroed();
+    let dc = BeginPaint(h, &mut ps);
+    FillRect(dc, &ps.rcPaint, GetStockObject(BLACK_BRUSH) as HBRUSH);
+    EndPaint(h, &ps);
 }
+
+fn bgr(rgb: u32) -> u32 {
+    rgb.swap_bytes() >> 8
+}
+
+unsafe fn text(dc: HDC, left: i32, right: i32, center: i32, color: u32, value: &str, align: u32) {
+    let mut rect = RECT {
+        left,
+        top: center - 10,
+        right,
+        bottom: center + 10,
+    };
+    SetTextColor(dc, bgr(color));
+    let mut wide: Vec<u16> = value.encode_utf16().collect();
+    DrawTextW(
+        dc,
+        wide.as_mut_ptr(),
+        wide.len() as i32,
+        &mut rect,
+        DT_SINGLELINE | DT_NOPREFIX | DT_VCENTER | DT_END_ELLIPSIS | align,
+    );
+}
+
+unsafe fn disk_labels(
+    dc: HDC,
+    x: i32,
+    center: i32,
+    theme: Theme,
+    path: &str,
+    pct: Option<u16>,
+    selected: bool,
+) {
+    let end = meter::LEFT as i32 - 7;
+    let fits = |value: &str| {
+        let mut size = zeroed();
+        let wide: Vec<_> = value.encode_utf16().collect();
+        GetTextExtentPoint32W(dc, wide.as_ptr(), wide.len() as i32, &mut size) != 0
+            && size.cx <= end - x
+    };
+    // Keep the distinguishing suffix. Measure the actual ellipsis, whose
+    // fallback font can be wider than an ASCII character.
+    let mut name = path.to_owned();
+    if !fits(path) {
+        let len = path.chars().count();
+        for keep in (2..=len.saturating_sub(1).min(16)).rev() {
+            name.clear();
+            name.extend(path.chars().take(keep / 2));
+            name.push('…');
+            name.extend(path.chars().skip(len - keep.div_ceil(2)));
+            if fits(&name) {
+                break;
+            }
+        }
+    }
+    text(
+        dc,
+        x,
+        end,
+        center,
+        if selected { theme.accent } else { theme.text },
+        &name,
+        DT_LEFT,
+    );
+    let label = pct.map_or_else(|| "—".to_owned(), |value| format!("{value}%"));
+    text(
+        dc,
+        (meter::LEFT + meter::WIDTH) as i32 + 3,
+        WIDTH - 13,
+        center,
+        theme.text,
+        &label,
+        DT_RIGHT,
+    );
+}
+
 fn format_rate(n: f64) -> String {
     if n >= 1048576. {
         format!("{:.1} MiB/s", n / 1048576.)
@@ -362,41 +457,51 @@ fn format_rate(n: f64) -> String {
     }
 }
 unsafe fn labels(dc: HDC, last: &[f64; 4], stamp: &Stamp) {
-    label(
-        dc,
-        14,
-        9,
-        0xc9e4ff,
-        &stamp.title.chars().take(27).collect::<String>(),
-    );
-    for (i, key) in ["CPU", "RAM", "RX", "TX"].into_iter().enumerate() {
-        let c = chart::COLORS[i].swap_bytes() >> 8;
-        let y = 33 + 22 * i as i32;
-        label(dc, 14, y, c, key);
-        label(
-            dc,
-            54,
-            y,
-            0xffffff,
-            &if i < 2 {
-                format!("{:.1}%", last[i])
-            } else {
-                format_rate(last[i])
-            },
-        );
+    let theme = stamp.theme;
+    text(dc, 28, WIDTH - 45, 17, theme.text, &stamp.title, DT_LEFT);
+    let dot = CreateSolidBrush(bgr(theme.accent));
+    let old = SelectObject(dc, dot);
+    let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
+    Ellipse(dc, 14, 14, 21, 21);
+    SelectObject(dc, old_pen);
+    SelectObject(dc, old);
+    DeleteObject(dot);
+    let grip = CreateSolidBrush(bgr(theme.muted));
+    for x in [249, 255, 261] {
+        for y in [13, 19] {
+            FillRect(
+                dc,
+                &RECT {
+                    left: x,
+                    top: y,
+                    right: x + 3,
+                    bottom: y + 3,
+                },
+                grip,
+            );
+        }
     }
-    let x = if stamp.multiple { 32 } else { 14 };
-    label(dc, x, 122, 0xe4daca, "Disk");
-    let disk = stamp.disk.as_str();
-    let short = if disk.chars().count() > 24 {
-        let suffix = disk.chars().rev().take(12).collect::<Vec<_>>();
-        format!(
-            "{}…{}",
-            disk.chars().take(11).collect::<String>(),
-            suffix.into_iter().rev().collect::<String>()
-        )
-    } else {
-        disk.to_owned()
-    };
-    label(dc, x + 42, 122, 0xffffff, &short);
+    DeleteObject(grip);
+    for (i, key) in ["CPU", "RAM", "RX", "TX"].into_iter().enumerate() {
+        let y = 42 + 22 * i as i32;
+        text(dc, 14, 53, y, theme.muted, key, DT_LEFT);
+        let value = if i < 2 {
+            format!("{:.1}%", last[i])
+        } else {
+            format_rate(last[i])
+        };
+        text(dc, 48, 143, y, theme.text, &value, DT_RIGHT);
+    }
+    if stamp.multiple {
+        let pen = CreatePen(PS_SOLID, 2, bgr(theme.muted));
+        let old = SelectObject(dc, pen);
+        MoveToEx(dc, 12, 131, null_mut());
+        LineTo(dc, 17, 136);
+        LineTo(dc, 22, 131);
+        SelectObject(dc, old);
+        DeleteObject(pen);
+    }
+    let x = if stamp.multiple { 29 } else { 14 };
+    text(dc, x, x + 36, 133, theme.muted, "Disk", DT_LEFT);
+    disk_labels(dc, x + 40, 133, theme, &stamp.mount, stamp.usage, false);
 }

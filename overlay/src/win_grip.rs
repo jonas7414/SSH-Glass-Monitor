@@ -57,37 +57,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             0
         }
         WM_PAINT => {
-            let mut ps = zeroed();
-            let dc = BeginPaint(h, &mut ps);
-            let bg = CreateSolidBrush(0x39281a);
-            FillRect(
-                dc,
-                &RECT {
-                    left: 0,
-                    top: 0,
-                    right: W,
-                    bottom: H,
-                },
-                bg,
-            );
-            DeleteObject(bg);
-            let dot = CreateSolidBrush(0xedd3ac);
-            for x in [8, 14, 20] {
-                for y in [6, 13] {
-                    FillRect(
-                        dc,
-                        &RECT {
-                            left: x,
-                            top: y,
-                            right: x + 3,
-                            bottom: y + 3,
-                        },
-                        dot,
-                    );
-                }
-            }
-            DeleteObject(dot);
-            EndPaint(h, &ps);
+            paint_target(h);
             0
         }
         _ => DefWindowProcW(h, msg, w, l),
@@ -122,7 +92,7 @@ pub unsafe fn create(module: HINSTANCE, hud: HWND) -> HWND {
         null(),
     );
     if !h.is_null() {
-        SetLayeredWindowAttributes(h, 0, 225, LWA_ALPHA);
+        SetLayeredWindowAttributes(h, 0, 1, LWA_ALPHA);
     }
     h
 }

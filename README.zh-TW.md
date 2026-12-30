@@ -4,9 +4,9 @@
 
 用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-[下載 Windows x64 v0.2.6](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.6/SSH-Glass-0.2.6-Windows-x64.zip) · [校驗碼](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.6) · [詳細說明與測試](overlay/README.zh-TW.md)
+[下載 Windows x64 v0.2.7](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.7/SSH-Glass-0.2.7-Windows-x64.zip) · [校驗碼](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.7) · [詳細說明與測試](overlay/README.zh-TW.md)
 
-![Wine 下 Win32 測試視窗錄影，磁碟資料為模擬值](overlay/evidence/live-menu.gif)
+![GitHub Dark](overlay/evidence/panel-dark.png) ![Code Light](overlay/evidence/panel-light.png)
 
 ## 安裝到 OxideTerm 2.7.0-beta.2
 
@@ -25,13 +25,13 @@
 
 ## 直接切換磁碟
 
-有兩個以上可選掛載點時，點 **Disk** 左側箭頭，選單會列出路徑與使用率，並勾選目前項目。選取後立即更新浮窗，並自動儲存到該主機設定，無須額外登入 SSH。深色選單沿用浮窗的不透明度，展開時使用率和各視窗的曲線持續更新。可用滾輪或方向鍵瀏覽，按 Enter 選取，按 Esc 關閉。若掛載點新增或移除，選單會自動關閉，避免誤選。
+浮窗跟隨 OxideTerm 的應用程式主題。若在外觀設定選擇跟隨系統，浮窗也會隨系統切換深淺色。**Disk** 依序顯示掛載路徑、用量橫條與實測百分比。低於 70% 使用主題的正常色，70–89% 使用警告色，90% 起使用錯誤色。缺少讀數時顯示空條與「—」。
+
+有兩個以上可選掛載點時，點 **Disk** 左側箭頭，選單會列出路徑與使用率，並勾選目前項目。選取後立即更新浮窗，並自動儲存到該主機設定，無須額外登入 SSH。選單沿用浮窗的配色與不透明度，展開時使用率和各視窗的曲線持續更新。可用滾輪或方向鍵瀏覽，按 Enter 選取，按 Esc 關閉。若掛載點新增或移除，選單會自動關閉，避免誤選。
 
 曲線在本機以 **30 FPS** 為目標平滑捲動，顯示最近 60 秒的趨勢。SSH 維持**每 3 秒取樣一次**。兩次取樣之間只有曲線移動，數字顯示最新實測值。浮窗其他內容不變時，只更新曲線區域。所有浮窗隱藏時，動畫會暫停。
 
 清單隨每次取樣更新，包含根目錄及 /dev 裝置的掛載點。只有一個掛載點時隱藏箭頭。只有箭頭和拖曳把手會接收滑鼠點擊。
-
-![Win32 測試視窗，左邊一個掛載點，右邊三個掛載點](overlay/evidence/disk-menu.png)
 
 ## 移動浮窗
 
@@ -49,6 +49,4 @@ OxideTerm beta.2 會隱藏已存的金鑰路徑，因此無法使用只存在 Ox
 
 Rust 原生插件透過 `sessions.read` 比對工作階段、`ui.write` 建立設定頁，並用 `plugin.settings.write` 保存設定。讀取磁碟會短暫連線。每個可見且已設定的終端會額外建立一條 SSH 連線，每三秒取樣。請維持分頁標題與連線名稱一致。可以關閉 Monitor 面板。
 
-![Wine 下的兩個 Win32 測試視窗](overlay/evidence/top-right.png)
-
-設定頁使用原版 Linux beta.2 搭配測試版插件驗證。v0.2.4 選單錄影使用 Wine、Win32 測試宿主與模擬磁碟資料，尚未完成原生 Windows 端到端測試。
+已在原版 Linux beta.2 驗證主題切換。Windows 浮窗截圖使用 Wine 下的 Win32 測試視窗，套用 OxideTerm 的實際主題色，透過 SSH 傳入模擬讀數。原生 Windows 端到端測試尚未完成。
