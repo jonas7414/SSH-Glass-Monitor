@@ -140,6 +140,31 @@ mod fixture {
                         "back" => {
                             SendMessageW(a, WM_APP + 1, 0, 0);
                         }
+                        "away" => {
+                            SetWindowTextW(b, w!("Settings"));
+                        }
+                        "return" => {
+                            SetWindowTextW(b, w!("beta"));
+                        }
+                        "hide-hud" => {
+                            // Simulate a hidden owned popup without destroying it.
+                            let mut hud = null_mut();
+                            loop {
+                                hud = FindWindowExW(
+                                    null_mut(),
+                                    hud,
+                                    w!("OxideGlassV1"),
+                                    w!("SSH Glass"),
+                                );
+                                if hud.is_null() {
+                                    break;
+                                }
+                                if GetWindow(hud, GW_OWNER) == b {
+                                    ShowWindowAsync(hud, SW_HIDE);
+                                    break;
+                                }
+                            }
+                        }
                         "hide" => {
                             ShowWindow(b, SW_MINIMIZE);
                         }

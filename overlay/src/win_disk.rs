@@ -100,7 +100,7 @@ struct Popup {
     key: Key,
     title: String,
     sample: Instant,
-    items: Vec<(String, u16)>,
+    items: Vec<(String, Disk)>,
     selected: String,
     cursor: Option<usize>,
     first: usize,
@@ -129,6 +129,45 @@ impl Drop for Popup {
 }
 
 impl Menu {
+    // Fit details around both cards, even when the menu opened above its HUD.
+    pub(super) fn span(&self, owner: HWND, pos: (i32, i32)) -> ((i32, i32), i32) {
+        if let Some(p) = &self.0
+            && p.owner == owner
+        {
+            let top = pos.1.min(p.pos.1);
+            let bottom = (pos.1 + HEIGHT).max(p.pos.1 + p.height());
+            ((pos.0, top), bottom - top)
+        } else {
+            (pos, HEIGHT)
+        }
+    }
+
+    pub(super) unsafe fn hovered(&self, point: POINT) -> Option<tip::Target<'_>> {
+        let p = self.0.as_ref()?;
+        let y = point.y - p.pos.1 - PAD;
+        if !(0..ROW * p.rows as i32).contains(&y)
+            || !meter::hit(point.x - p.pos.0, y % ROW - ROW / 2)
+            || WindowFromPoint(point) != p.h
+        {
+            return None;
+        }
+        let (path, disk) = &p.items[p.first + (y / ROW) as usize];
+        let (pos, height) = self.span(p.owner, p.hud_pos);
+        Some(tip::Target {
+            parent: p.h,
+            path,
+            key: &p.key,
+            layer: &p.layer,
+            view: tip::View {
+                capacity: disk.capacity?,
+                theme: p.theme,
+                alpha: p.alpha,
+                pos,
+                height,
+            },
+        })
+    }
+
     pub unsafe fn update(&mut self, huds: &HashMap<HWND, Hud>, shared: &Shared, module: HINSTANCE) {
         let clicked = CLICK.replace(null_mut());
         if !clicked.is_null() {
@@ -214,6 +253,10 @@ impl Menu {
     }
 }
 impl Popup {
+    fn height(&self) -> i32 {
+        PAD * 2 + ROW * self.rows as i32
+    }
+
     unsafe fn open(owner: HWND, hud: &Hud, module: HINSTANCE, shared: &Shared) -> Option<Self> {
         let stamp = hud.stamp.as_ref()?;
         let items: Vec<_> = {
@@ -267,7 +310,7 @@ impl Popup {
             hud_pos: hud.pos,
             dirty: true,
         };
-        p.pos = p.anchor(hud);
+        p.pos = anchor(hud.h, hud.pos, HEIGHT, p.height());
         if !p.paint() {
             return None;
         }
@@ -275,31 +318,6 @@ impl Popup {
         SetForegroundWindow(h);
         SetFocus(h);
         Some(p)
-    }
-
-    unsafe fn anchor(&self, hud: &Hud) -> (i32, i32) {
-        let (x, y) = hud.pos;
-        let height = PAD * 2 + ROW * self.rows as i32;
-        let mut monitor: MONITORINFO = zeroed();
-        monitor.cbSize = size_of::<MONITORINFO>() as u32;
-        let below = y + HEIGHT + 4;
-        if GetMonitorInfoW(
-            MonitorFromWindow(hud.h, MONITOR_DEFAULTTONEAREST),
-            &mut monitor,
-        ) == 0
-        {
-            return (x, below);
-        }
-        let area = monitor.rcWork;
-        let top = if below + height <= area.bottom {
-            below
-        } else {
-            y - height - 4
-        };
-        (
-            x.min(area.right - WIDTH).max(area.left),
-            top.min(area.bottom - height).max(area.top),
-        )
     }
 
     unsafe fn refresh(&mut self, huds: &HashMap<HWND, Hud>, shared: &Shared) -> bool {
@@ -326,17 +344,15 @@ impl Popup {
             if !series.disks.keys().eq(self.items.iter().map(|(k, _)| k)) {
                 return false;
             }
-            for ((_, pct), latest) in self.items.iter_mut().zip(series.disks.values()) {
-                if pct != latest {
-                    *pct = *latest;
-                    self.dirty = true;
-                }
+            for ((_, disk), latest) in self.items.iter_mut().zip(series.disks.values()) {
+                self.dirty |= disk.pct != latest.pct;
+                *disk = *latest;
             }
             self.sample = stamp.time;
         }
         if hud.pos != self.hud_pos {
             self.hud_pos = hud.pos;
-            self.pos = self.anchor(hud);
+            self.pos = anchor(hud.h, hud.pos, HEIGHT, self.height());
             self.dirty = true;
         }
         if self.selected != stamp.mount || self.alpha != stamp.alpha || self.theme != stamp.theme {
@@ -354,7 +370,7 @@ impl Popup {
         self.layer.paint(self.alpha, theme, |dc| {
             let pen = CreatePen(PS_SOLID, 2, bgr(theme.accent));
             let old = SelectObject(dc, pen);
-            for (i, (path, pct)) in visible.iter().enumerate() {
+            for (i, (path, disk)) in visible.iter().enumerate() {
                 let y = PAD + i as i32 * ROW;
                 let selected = path == &self.selected;
                 if selected {
@@ -362,7 +378,7 @@ impl Popup {
                     LineTo(dc, 16, y + 18);
                     LineTo(dc, 23, y + 10);
                 }
-                disk_labels(dc, 32, y + ROW / 2, theme, path, Some(*pct), selected);
+                disk_labels(dc, 32, y + ROW / 2, theme, path, Some(disk.pct), selected);
             }
             SelectObject(dc, old);
             DeleteObject(pen);
@@ -389,9 +405,15 @@ impl Popup {
                 }
             }
         }
-        for (i, (_, pct)) in visible.iter().enumerate() {
+        for (i, (_, disk)) in visible.iter().enumerate() {
             let center = PAD + i as i32 * ROW + ROW / 2;
-            meter::draw(pixels, WIDTH as usize, center as usize, theme, Some(*pct));
+            meter::draw(
+                pixels,
+                WIDTH as usize,
+                center as usize,
+                theme,
+                Some(disk.pct),
+            );
         }
         if self.items.len() > self.rows {
             let track = ROW as usize * self.rows;

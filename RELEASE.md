@@ -1,11 +1,11 @@
-**SSH Glass Monitor 0.2.7** for Windows x64 and OxideTerm 2.7.0-beta.2 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.7/README.zh-TW.md)
+**SSH Glass Monitor 0.2.8** for Windows x64 and OxideTerm 2.7.0-beta.2 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.8/README.zh-TW.md)
 
-![GitHub Dark](https://raw.githubusercontent.com/jonas7414/SSH-Glass-Monitor/v0.2.7/overlay/evidence/panel-dark.png) ![Code Light](https://raw.githubusercontent.com/jonas7414/SSH-Glass-Monitor/v0.2.7/overlay/evidence/panel-light.png)
+![Disk capacity on hover](https://raw.githubusercontent.com/jonas7414/SSH-Glass-Monitor/v0.2.8/overlay/evidence/disk-hover.png)
 
-- The overlay and disk menu follow OxideTerm’s application theme. Choose **Follow system** in OxideTerm to match Windows appearance.
-- Disk usage appears as a horizontal bar followed by the exact percentage. The bar switches from the theme’s success color to warning at 70% and error at 90%.
-- Shorter paths, aligned values and a subtle outline keep the panel compact. The chart target remains 30 FPS and SSH still samples every three seconds.
+- Returning to an SSH tab restores its monitor without mouse movement. The plugin also checks for hidden overlay windows and repaints when the terminal regains focus.
+- Existing monitors continue sampling every three seconds while the SSH session is active, even in a background tab. Only visible tabs start or retry a connection. Disconnecting or stopping monitoring ends sampling.
+- Hover over a disk bar on the overlay or in the disk menu to see the full mount path and used, available and total space. The tooltip follows the theme, passes clicks through and uses the existing disk sample.
 
 To upgrade, disable the plugin and extract the Windows ZIP into the existing `io.github.oxide-hud` folder under **Plugin Manager → Installed → Open Directory**. Refresh and enable the plugin. Beta.2 ZIP import can stall.
 
-Theme changes were tested in stock Linux beta.2. Screenshots show the Windows plugin in a Win32 test host under Wine with simulated readings over SSH. Native Windows end-to-end verification is pending.
+Tested with two Win32 windows under Wine and simulated readings over SSH. Native Windows end-to-end verification with OxideTerm is pending.

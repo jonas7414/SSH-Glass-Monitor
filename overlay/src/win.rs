@@ -9,6 +9,8 @@ mod grip;
 mod layer;
 #[path = "win_pace.rs"]
 mod pace;
+#[path = "win_tip.rs"]
+mod tip;
 use layer::Layer;
 use std::{
     mem::{size_of, zeroed},
@@ -95,7 +97,7 @@ struct Stamp {
     title: String,
     alpha: u8,
     mount: String,
-    usage: Option<u16>,
+    disk: Option<Disk>,
     theme: Theme,
     multiple: bool,
 }
@@ -115,19 +117,16 @@ impl Drop for Hud {
         }
     }
 }
+const CLASS: *const u16 = w!("OxideGlassV1");
+const PASSIVE: u32 = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
 const WIDTH: i32 = 282;
 const HEIGHT: i32 = 150;
 impl Hud {
-    unsafe fn create(
-        module: HINSTANCE,
-        class: *const u16,
-        owner: HWND,
-        pos: (i32, i32),
-    ) -> Option<Self> {
+    unsafe fn create(module: HINSTANCE, owner: HWND, pos: (i32, i32)) -> Option<Self> {
         let layer = Layer::new(HEIGHT)?;
         let h = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-            class,
+            PASSIVE,
+            CLASS,
             w!("SSH Glass"),
             WS_POPUP,
             pos.0,
@@ -159,12 +158,13 @@ impl Hud {
         pos: (i32, i32),
         change: Option<(Stamp, chart::Samples)>,
         frame: Option<Instant>,
+        restore: bool,
     ) -> bool {
         let first = self.stamp.is_none();
-        let full = change.is_some();
+        let full = change.is_some() || restore;
         let mut repaint = full;
         let moved = self.pos != pos;
-        let mut controls = first || moved;
+        let mut controls = first || moved || restore;
         if let Some((stamp, samples)) = change {
             if self.stamp.as_ref().is_some_and(|old| old.key != stamp.key) {
                 self.chart = chart::Chart::default();
@@ -186,7 +186,13 @@ impl Hud {
             for px in &mut pixels[row + 14..row + 268] {
                 *px = chart::over(stamp.theme.muted, *px, 48);
             }
-            meter::draw(pixels, WIDTH as usize, 133, stamp.theme, stamp.usage);
+            meter::draw(
+                pixels,
+                WIDTH as usize,
+                meter::CENTER,
+                stamp.theme,
+                stamp.disk.map(|d| d.pct),
+            );
             self.stamp = Some(stamp);
         }
         if full || frame.is_some() {
@@ -204,7 +210,7 @@ impl Hud {
             if !self.layer.present(self.h, pos, !full && !moved) {
                 return false;
             }
-            if first {
+            if first || (restore && IsWindowVisible(self.h) == 0) {
                 ShowWindow(self.h, SW_SHOWNOACTIVATE);
             }
         } else if moved
@@ -235,21 +241,22 @@ unsafe fn run_ui(shared: Shared) {
         return;
     }
     let module = GetModuleHandleW(null());
-    let class = w!("OxideGlassV1");
     let wc = WNDCLASSW {
         lpfnWndProc: Some(handler),
         hInstance: module,
-        lpszClassName: class,
+        lpszClassName: CLASS,
         ..zeroed()
     };
     if RegisterClassW(&wc) == 0 || !grip::register(module) || !disk_menu::register(module) {
         return;
     }
     let mut menu = disk_menu::Menu::default();
+    let mut hover = tip::Hover::default();
     let mut offsets = HashMap::new();
     let mut huds = HashMap::<HWND, Hud>::new();
     let timer = pace::Timer::new();
     let mut watch = pace::WindowWatch::new(pid);
+    let mut foreground = null_mut();
     let mut all = Windows { pid, list: vec![] };
     let mut keep = HashSet::new();
     let mut next_frame = Instant::now();
@@ -271,7 +278,9 @@ unsafe fn run_ui(shared: Shared) {
         }
         let frame = cadence::due(&mut next_frame, now).then_some(now);
         let scan = watch.refresh(now);
+        let previous = foreground;
         if scan {
+            foreground = GetForegroundWindow();
             all.list.clear();
             EnumWindows(Some(collect), &mut all as *mut _ as isize);
             let mut shown = HashSet::new();
@@ -303,14 +312,14 @@ unsafe fn run_ui(shared: Shared) {
                     continue;
                 }
                 let old = huds.get(owner).and_then(|hud| hud.stamp.as_ref());
-                let (mount, usage) = series.disk();
+                let (mount, disk) = series.disk();
                 let changed = old.is_none_or(|stamp| {
                     stamp.time != *time
                         || stamp.key != *key
                         || stamp.alpha != state.alpha
                         || stamp.title != *title
                         || stamp.mount != mount
-                        || stamp.usage != usage
+                        || stamp.disk != disk
                         || stamp.theme != state.theme
                 });
                 changed.then(|| {
@@ -321,7 +330,7 @@ unsafe fn run_ui(shared: Shared) {
                             title: title.clone(),
                             alpha: state.alpha,
                             mount: mount.into(),
-                            usage,
+                            disk,
                             theme: state.theme,
                             multiple: series.disks.len() > 1,
                         },
@@ -341,19 +350,29 @@ unsafe fn run_ui(shared: Shared) {
             let hud = match huds.entry(*owner) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
-                    let Some(h) = Hud::create(module, class, *owner, pos) else {
+                    let Some(h) = Hud::create(module, *owner, pos) else {
                         continue;
                     };
                     e.insert(h)
                 }
             };
-            if (scan && IsWindow(hud.h) == 0) || !hud.update(module, pos, change, frame) {
+            if scan && IsWindow(hud.h) == 0 {
+                continue;
+            }
+            // An owned popup can be hidden without its HWND being destroyed.
+            // Reconcile even on a quiet desktop and republish the whole layer
+            // when the terminal regains focus, without changing its Z order.
+            let restore = scan
+                && (IsWindowVisible(hud.h) == 0
+                    || (foreground != previous && foreground == *owner));
+            if !hud.update(module, pos, change, frame, restore) {
                 continue;
             }
             keep.insert(*owner);
         }
         huds.retain(|o, _| keep.contains(o));
         menu.update(&huds, &shared, module);
+        hover.update(&huds, &menu, module, now);
         wake = if huds.is_empty() {
             now + Duration::from_millis(200)
         } else if grip::dragging() {
@@ -395,6 +414,12 @@ unsafe fn text(dc: HDC, left: i32, right: i32, center: i32, color: u32, value: &
     );
 }
 
+unsafe fn fits(dc: HDC, value: &str, width: i32) -> bool {
+    let mut size = zeroed();
+    let wide: Vec<_> = value.encode_utf16().collect();
+    GetTextExtentPoint32W(dc, wide.as_ptr(), wide.len() as i32, &mut size) != 0 && size.cx <= width
+}
+
 unsafe fn disk_labels(
     dc: HDC,
     x: i32,
@@ -405,12 +430,7 @@ unsafe fn disk_labels(
     selected: bool,
 ) {
     let end = meter::LEFT as i32 - 7;
-    let fits = |value: &str| {
-        let mut size = zeroed();
-        let wide: Vec<_> = value.encode_utf16().collect();
-        GetTextExtentPoint32W(dc, wide.as_ptr(), wide.len() as i32, &mut size) != 0
-            && size.cx <= end - x
-    };
+    let fits = |value: &str| fits(dc, value, end - x);
     // Keep the distinguishing suffix. Measure the actual ellipsis, whose
     // fallback font can be wider than an ASCII character.
     let mut name = path.to_owned();
@@ -502,6 +522,41 @@ unsafe fn labels(dc: HDC, last: &[f64; 4], stamp: &Stamp) {
         DeleteObject(pen);
     }
     let x = if stamp.multiple { 29 } else { 14 };
-    text(dc, x, x + 36, 133, theme.muted, "Disk", DT_LEFT);
-    disk_labels(dc, x + 40, 133, theme, &stamp.mount, stamp.usage, false);
+    text(
+        dc,
+        x,
+        x + 36,
+        meter::CENTER as i32,
+        theme.muted,
+        "Disk",
+        DT_LEFT,
+    );
+    disk_labels(
+        dc,
+        x + 40,
+        meter::CENTER as i32,
+        theme,
+        &stamp.mount,
+        stamp.disk.map(|d| d.pct),
+        false,
+    );
+}
+
+unsafe fn anchor(h: HWND, (x, y): (i32, i32), parent_height: i32, height: i32) -> (i32, i32) {
+    let mut monitor: MONITORINFO = zeroed();
+    monitor.cbSize = size_of::<MONITORINFO>() as u32;
+    let below = y + parent_height + 4;
+    if GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut monitor) == 0 {
+        return (x, below);
+    }
+    let area = monitor.rcWork;
+    let top = if below + height <= area.bottom {
+        below
+    } else {
+        y - height - 4
+    };
+    (
+        x.min(area.right - WIDTH).max(area.left),
+        top.min(area.bottom - height).max(area.top),
+    )
 }

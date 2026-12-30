@@ -574,8 +574,8 @@ mod tests {
             let mut state = shared.lock().unwrap();
             state.targets.insert("beta".into(), key.clone());
             let series = state.stats.entry(key).or_default();
-            series.disks.insert("/".into(), 47);
-            series.disks.insert("/data".into(), 84);
+            series.disks.insert("/".into(), Disk::percent(47));
+            series.disks.insert("/data".into(), Disk::percent(84));
             series.choose("/data".into());
         }
         s.sync_disks(&shared).unwrap();

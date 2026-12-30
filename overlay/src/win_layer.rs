@@ -10,11 +10,15 @@ pub struct Layer {
     font: HFONT,
     old_font: HGDIOBJ,
     raw: *mut u32,
-    height: i32,
+    pub(super) height: i32,
     pub bg: u32,
 }
 
 impl Layer {
+    pub unsafe fn wrap_path<'a>(&self, path: &'a str) -> Vec<&'a str> {
+        disk::wrap(path, |s| fits(self.dc, s, WIDTH - 28))
+    }
+
     pub unsafe fn new(height: i32) -> Option<Self> {
         let dc = CreateCompatibleDC(null_mut());
         if dc.is_null() {

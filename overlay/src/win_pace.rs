@@ -88,15 +88,18 @@ impl Timer {
         ))
     }
     pub unsafe fn wait(&self, delay: Duration, animate: bool) {
+        let ms = delay.as_nanos().div_ceil(1_000_000) as u32;
         if animate && !self.0.is_null() {
+            // Bound this wait so a missed timer signal cannot leave the window
+            // thread waiting indefinitely for the next mouse or keyboard event.
             let ticks = -((delay.as_nanos() / 100).max(1) as i64);
             if SetWaitableTimer(self.0, &ticks, 0, None, null(), 0) != 0
-                && MsgWaitForMultipleObjects(1, &self.0, 0, INFINITE, QS_ALLINPUT) != WAIT_FAILED
+                && MsgWaitForMultipleObjects(1, &self.0, 0, ms.saturating_add(50), QS_ALLINPUT)
+                    != WAIT_FAILED
             {
                 return;
             }
         }
-        let ms = delay.as_nanos().div_ceil(1_000_000) as u32;
         MsgWaitForMultipleObjects(0, null(), 0, ms, QS_ALLINPUT);
     }
 }

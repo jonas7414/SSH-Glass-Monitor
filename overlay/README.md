@@ -4,7 +4,7 @@
 
 Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.7 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.7/SSH-Glass-0.2.7-Windows-x64.zip)
+[Download v0.2.8 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.8/SSH-Glass-0.2.8-Windows-x64.zip)
 
 ## Install on OxideTerm 2.7.0-beta.2
 
@@ -21,13 +21,19 @@ Monitor Linux CPU, memory, network traffic and disk usage in a click-through ove
 
 ![Settings on OxideTerm Linux beta.2 using a test build and simulated host data](evidence/settings.png)
 
-## Switch disks on the overlay
+## Check capacity and switch disks
 
 The overlay follows the active OxideTerm application theme, including system appearance changes when **Follow system** is on. **Disk** shows the mount point, a horizontal usage bar and the measured percentage. The bar uses the theme’s success color below 70%, warning color at 70–89% and error color from 90%. Missing readings show an empty track and a dash.
+
+Hover over a **Disk bar** on the overlay or in the menu for about 0.2 seconds to see the full mount path, **Used**, **Available** and **Total**. Long paths wrap. Available space comes from the same `df -Pk` sample and excludes reserved blocks. The tooltip disappears when you move away. It passes clicks through and makes no extra SSH requests.
+
+![Disk capacity on hover](evidence/disk-hover.png)
 
 With two or more eligible mount points, click the arrow before **Disk**. The menu shows usage and checks the selected path. Choosing a row updates the display immediately and saves the selection for this profile. No additional SSH login is needed. The menu shares the overlay’s theme and opacity. While it is open, usage and charts keep updating in every window. Scroll or use the arrow keys to browse, Enter to select and Esc to close. If the set of mounts changes, the menu closes so a different disk cannot move under the pointer.
 
 Charts scroll locally at a target of **30 FPS** over a 60-second window. SSH still samples **every 3 seconds**. Only the lines animate between readings. The numbers show the latest measured values. The plugin updates just the chart area when the rest of the overlay stays the same and stops animating when all overlays are hidden.
+
+Switching tabs hides the overlay while existing monitors keep sampling active SSH sessions. The overlay returns automatically when you switch back. Disconnecting or clicking **Stop** ends monitoring. New logins and retries only start when the matching tab is visible.
 
 The list refreshes with each sample. It includes the root filesystem and mounts backed by /dev devices. With one mount the arrow disappears. Only the arrow and drag handle intercept clicks.
 

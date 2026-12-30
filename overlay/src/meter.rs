@@ -3,7 +3,14 @@ use crate::{Theme, chart::over};
 
 pub const LEFT: usize = 150;
 pub const WIDTH: usize = 76;
+pub const CENTER: usize = 133;
 const RADIUS: usize = 3;
+
+// Use the entire track, even when the filesystem is nearly empty.
+pub fn hit(x: i32, dy: i32) -> bool {
+    (LEFT as i32..(LEFT + WIDTH) as i32).contains(&x)
+        && (-(RADIUS as i32)..RADIUS as i32).contains(&dy)
+}
 
 pub fn draw(pixels: &mut [u32], stride: usize, center: usize, theme: Theme, usage: Option<u16>) {
     let pct = usage.unwrap_or(0);
@@ -30,6 +37,14 @@ pub fn draw(pixels: &mut [u32], stride: usize, center: usize, theme: Theme, usag
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hover_stays_on_the_meter() {
+        assert!(hit(150, -3) && hit(225, 2));
+        assert!(!hit(149, 0) && !hit(226, 0));
+        assert!(!hit(180, -4) && !hit(180, 3));
+        assert_eq!(CENTER, 133);
+    }
+
     #[test]
     fn disk_fill_is_proportional_and_confined_to_the_track() {
         let theme = Theme::default();

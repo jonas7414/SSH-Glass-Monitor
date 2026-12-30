@@ -9,6 +9,8 @@ use std::{
 mod cadence;
 #[cfg(any(windows, test))]
 mod chart;
+mod disk;
+use disk::Disk;
 mod identity;
 #[cfg(any(windows, test))]
 mod meter;
@@ -29,18 +31,18 @@ struct Key {
 struct Series {
     prev: Option<[f64; 5]>,
     points: VecDeque<(Instant, [f64; 4])>,
-    disks: BTreeMap<String, u16>,
+    disks: BTreeMap<String, Disk>,
     mount: String,
     choice: Option<String>,
 }
 impl Series {
     #[cfg(any(windows, test))]
-    fn disk(&self) -> (&str, Option<u16>) {
+    fn disk(&self) -> (&str, Option<Disk>) {
         // A single remaining mount is displayed without replacing the saved preference.
         if self.disks.len() == 1
-            && let Some((path, &pct)) = self.disks.first_key_value()
+            && let Some((path, &disk)) = self.disks.first_key_value()
         {
-            return (path, Some(pct));
+            return (path, Some(disk));
         }
         (&self.mount, self.disks.get(&self.mount).copied())
     }
@@ -55,19 +57,14 @@ impl Series {
         let mut a = HashMap::new();
         let mut disks = BTreeMap::new();
         for line in lines {
-            let mut parts = line.splitn(3, ' ');
-            let tag = parts.next()?;
-            if tag == "D" {
-                if let (Some(pct), Some(mount)) = (parts.next(), parts.next())
-                    && let Some(pct) = pct.strip_suffix('%').and_then(|v| v.parse::<u16>().ok())
-                    && mount.starts_with('/')
-                    && mount.len() <= 240
-                    && !mount.contains(char::is_control)
-                {
-                    disks.insert(mount.to_owned(), pct);
+            if let Some(row) = line.strip_prefix("D ") {
+                if let Some((mount, disk)) = disk::parse(row) {
+                    disks.insert(mount.to_owned(), disk);
                 }
                 continue;
             }
+            let mut parts = line.splitn(3, ' ');
+            let tag = parts.next()?;
             a.insert(
                 tag,
                 parts
@@ -347,7 +344,7 @@ mod tests {
         s.choose("/missing".into());
         assert!(s.choice.is_none());
         s.choose("/backup pool".into());
-        assert_eq!(s.disk(), ("/backup pool", Some(84)));
+        assert_eq!(s.disk(), ("/backup pool", Some(Disk::percent(84))));
         assert_eq!(s.points.len(), 1);
         s.update(
             &[
@@ -362,11 +359,41 @@ mod tests {
             .map(String::from),
         );
         assert_eq!(s.disks.len(), 1);
-        assert_eq!(s.disk(), ("/", Some(61)));
+        assert_eq!(s.disk(), ("/", Some(Disk::percent(61))));
         assert_eq!(s.mount, "/backup pool");
         assert_eq!(s.points.len(), 2);
         s.choose("/".into());
         assert_eq!(s.mount, "/backup pool");
+    }
+
+    #[test]
+    fn capacity_follows_the_active_mount_and_replaces_old_counts() {
+        let mut series = Series {
+            mount: "/backup pool".into(),
+            ..Series::default()
+        };
+        let mut frame = [
+            "C 100 30",
+            "M 100 25",
+            "N 200 100",
+            "T 12",
+            "D 50% 1024 512 512 /",
+            "D 79% 10000 7500 2000 /backup pool",
+        ]
+        .map(String::from);
+        series.update(&frame);
+        let capacity = |s: &Series| s.disk().1.unwrap().capacity;
+        assert_eq!(capacity(&series).unwrap().available, 2000);
+        frame[0] = "C 200 60".into();
+        frame[3] = "T 15".into();
+        frame[5] = "D 79% 10000 7501 1999 /backup pool".into();
+        series.update(&frame);
+        assert_eq!(capacity(&series).unwrap().available, 1999);
+        series.choose("/".into());
+        assert_eq!(capacity(&series).unwrap().total, 1024);
+        frame[4] = "D 50% - - - /".into();
+        series.update(&frame);
+        assert_eq!(capacity(&series), None);
     }
 
     #[test]
@@ -389,7 +416,7 @@ mod tests {
         assert_eq!(series.disk(), ("/backup pool", None));
         data[6] = "D 0% /backup pool".into();
         series.update(&data);
-        assert_eq!(series.disk(), ("/backup pool", Some(0)));
+        assert_eq!(series.disk(), ("/backup pool", Some(Disk::percent(0))));
     }
 
     #[test]
@@ -401,8 +428,8 @@ mod tests {
         }
         read(&mut a, "C 200 100", "N 500 160", "T 15", "/backup pool");
         read(&mut b, "C 200 70", "N 800 100", "T 15", "/");
-        assert_eq!(a.disk(), ("/backup pool", Some(84)));
-        assert_eq!(b.disk(), ("/", Some(45)));
+        assert_eq!(a.disk(), ("/backup pool", Some(Disk::percent(84))));
+        assert_eq!(b.disk(), ("/", Some(Disk::percent(45))));
         assert_eq!(a.points[0].1[2], 100.);
         assert_eq!(b.points[0].1, [60., 75., 200., 0.]);
         read(&mut a, "C 5 1", "N 1 0", "T 2", "/");

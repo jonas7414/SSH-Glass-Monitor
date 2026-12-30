@@ -45,20 +45,22 @@ pub fn sync(shared: &Shared, workers: &mut HashMap<Key, Worker>, tree: &Value, c
         configs.insert(k.clone(), transport);
         true
     });
-    let mut wanted = HashSet::new();
+    let mut visible = HashSet::new();
     {
         let mut s = shared.lock().unwrap();
         s.alpha = (cfg["opacity"].as_u64().unwrap_or(65).clamp(10, 100) * 255 / 100) as u8;
         s.stats.retain(|k, _| configs.contains_key(k));
         for (name, key) in &targets {
             if s.visible.contains(name) {
-                wanted.insert(key.clone());
+                visible.insert(key.clone());
             }
         }
         s.targets = targets;
     }
+    // Visibility gates new logins, including retries. Keep an existing sampler
+    // across tab switches only while this exact configured session stays active.
     workers.retain(|key, w| {
-        if !wanted.contains(key) || configs.get(key) != Some(&w.config) {
+        if configs.get(key) != Some(&w.config) {
             return false;
         }
         while w.heartbeats.try_recv().is_ok() {
@@ -66,7 +68,7 @@ pub fn sync(shared: &Shared, workers: &mut HashMap<Key, Worker>, tree: &Value, c
         }
         w.last.elapsed() < Duration::from_secs(16)
     });
-    for key in wanted {
+    for key in visible {
         if workers.contains_key(&key) {
             continue;
         }
@@ -97,7 +99,7 @@ fn spawn(shared: Shared, key: Key, cfg: Value) -> io::Result<Worker> {
                 break;
             }
             let text = String::from_utf8_lossy(&buf);
-            let text = text.trim_end();
+            let text = text.trim_end_matches(['\r', '\n']);
             if text != "END" {
                 if lines.len() >= 256 {
                     break;
