@@ -4,7 +4,7 @@
 
 用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-[下載 Windows x64 v0.2.1](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.1/SSH-Glass-0.2.1-Windows-x64.zip) · [校驗碼](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.1) · [詳細說明與測試](overlay/README.zh-TW.md)
+[下載 Windows x64 v0.2.2](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.2/SSH-Glass-0.2.2-Windows-x64.zip) · [校驗碼](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.2) · [詳細說明與測試](overlay/README.zh-TW.md)
 
 ![舊版 0.2.0 設定頁，新版已移除私鑰輸入欄](overlay/evidence/reopened.png)
 
@@ -17,6 +17,12 @@
 
 **beta.2 匯入限制** — 原版 Linux 測試兩次都能預覽 ZIP，但按 Install 後會停在安裝中，請使用上面的解壓方式。從 0.1.0 升級請重新選主機，新版不讀取舊的 hud.json。
 
+## 移動浮窗
+
+浮窗預設在右上角分頁列下方。**按住六點把手拖曳**即可移動，**右鍵點把手**可回到右上角。數值和曲線區域保持點擊穿透。各視窗獨立記住位置，關閉視窗或重新啟動插件後恢復預設位置。
+
+![左側浮窗已拖動，右側仍在右上角](overlay/evidence/dragged.png)
+
 ## 自動選擇 SSH 金鑰
 
 讀取磁碟和監控時，插件會比對 `%USERPROFILE%\.ssh\config` 的 IdentityFile。支援明確的 Host 或 HostName 指向該位址的簡單別名，若有 User、Port 也須相符。支援絕對路徑和 ~/ 路徑。略過萬用字元與 Match 區段。遇到 Include、多把金鑰衝突或無相符設定，交由 OpenSSH 使用 Agent 或預設金鑰。插件不掃描私鑰，也不執行設定檔中的指令。仍須由 OpenSSH 驗證主機指紋。
@@ -27,6 +33,6 @@ OxideTerm beta.2 會隱藏已存的金鑰路徑，因此無法使用只存在 Ox
 
 Rust 原生插件透過 `sessions.read` 比對工作階段、`ui.write` 建立設定頁，並用 `plugin.settings.write` 保存設定。讀取磁碟會短暫連線。每個可見且已設定的終端會額外建立一條 SSH 連線，每三秒取樣。請維持分頁標題與連線名稱一致。可以關閉 Monitor 面板。
 
-![Wine 下的兩個 Win32 測試視窗](overlay/evidence/auto-keys.png)
+![Wine 下的兩個 Win32 測試視窗](overlay/evidence/top-right.png)
 
 設定頁使用原版 Linux beta.2 搭配測試版插件驗證。浮窗使用 Wine 和 Win32 測試宿主驗證，尚未完成原生 Windows 端到端測試。

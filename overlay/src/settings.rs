@@ -52,7 +52,7 @@ impl Settings {
             PANEL,
             json!({"kind":"form","title":"SSH Glass","sections":[{"id":"glass","controls":[
                {"kind":"button","id":"open","label":"SSH Glass Settings"},
-               {"kind":"markdown","text":"Select a connected SSH host, disk and opacity."}
+               {"kind":"markdown","text":"Drag the six-dot handle to move the overlay. Right-click it to reset."}
             ]}]}),
         )?;
         self.render()?;

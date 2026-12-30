@@ -4,7 +4,7 @@
 
 Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.1 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.1/SSH-Glass-0.2.1-Windows-x64.zip)
+[Download v0.2.2 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.2/SSH-Glass-0.2.2-Windows-x64.zip)
 
 ![Earlier 0.2.0 settings on Linux beta.2, before automatic key selection](evidence/reopened.png)
 
@@ -17,6 +17,12 @@ Monitor Linux CPU, memory, network traffic and disk usage in a click-through ove
 
 **Beta.2 import issue** — Import Package recognized the ZIP preview but stalled on Install in both Linux tests. Use the directory method above. Upgrading from 0.1.0 requires selecting your hosts again. The plugin ignores the old hud.json.
 
+## Move the overlay
+
+The overlay starts at the top right below the tabs. **Drag the six-dot handle** to reposition it. **Right-click the handle** to reset. Clicks on the chart and values pass through to the terminal. Each window keeps its own position while the plugin runs. Closing the window or restarting the plugin resets it.
+
+![One overlay moved while the other remained at the top right](evidence/dragged.png)
+
 ## Automatic SSH keys
 
 Both **Load disks** and monitoring look for one matching IdentityFile in `%USERPROFILE%\.ssh\config`. Use a literal Host or a simple HostName alias matching the session address, with matching User and Port when specified. Absolute and ~/ paths are supported. Wildcards and Match blocks are skipped. Include, conflicting keys or no match leave authentication to OpenSSH's agent and default keys. SSH Glass does not scan private keys or execute config commands. Verify the host fingerprint in OpenSSH first.
@@ -27,7 +33,7 @@ OxideTerm beta.2 hides its saved key paths. A key available only in OxideTerm ca
 
 The native Rust plugin requests `sessions.read`, `ui.write` and `plugin.settings.write` for session matching, controls and persistent plugin storage. Loading disks starts a short OpenSSH connection. Each configured visible session uses a separate SSH login for a fixed sampling script every three seconds. Keep the tab title identical to the profile name. The Monitor panel may stay closed.
 
-![Win32 fixture under Wine with two independent disks](evidence/auto-keys.png)
+![Win32 fixture under Wine with two independent disks](evidence/top-right.png)
 
 The screenshots show the official Linux beta with a test build and Win32 test windows under Wine. Native Windows end-to-end verification is pending.
 

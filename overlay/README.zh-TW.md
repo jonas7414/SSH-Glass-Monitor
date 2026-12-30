@@ -4,7 +4,7 @@
 
 用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-[下載 Windows x64 v0.2.1](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.1/SSH-Glass-0.2.1-Windows-x64.zip)
+[下載 Windows x64 v0.2.2](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.2/SSH-Glass-0.2.2-Windows-x64.zip)
 
 ![舊版 0.2.0 設定頁，新版已移除私鑰輸入欄](evidence/reopened.png)
 
@@ -17,6 +17,12 @@
 
 **beta.2 匯入限制** — 原版 Linux 測試兩次都能預覽 ZIP，但按 Install 後會停在安裝中，請使用上面的解壓方式。從 0.1.0 升級請重新選主機，新版不讀取舊的 hud.json。
 
+## 移動浮窗
+
+浮窗預設在右上角分頁列下方。**按住六點把手拖曳**即可移動，**右鍵點把手**可回到右上角。數值和曲線區域保持點擊穿透。各視窗獨立記住位置，關閉視窗或重新啟動插件後恢復預設位置。
+
+![左側浮窗已拖動，右側仍在右上角](evidence/dragged.png)
+
 ## 自動選擇 SSH 金鑰
 
 讀取磁碟和監控時，插件會比對 `%USERPROFILE%\.ssh\config` 的 IdentityFile。支援明確的 Host 或 HostName 指向該位址的簡單別名，若有 User、Port 也須相符。支援絕對路徑和 ~/ 路徑。略過萬用字元與 Match 區段。遇到 Include、多把金鑰衝突或無相符設定，交由 OpenSSH 使用 Agent 或預設金鑰。插件不掃描私鑰，也不執行設定檔中的指令。仍須由 OpenSSH 驗證主機指紋。
@@ -27,7 +33,7 @@ OxideTerm beta.2 會隱藏已存的金鑰路徑，因此無法使用只存在 Ox
 
 Rust 原生插件透過 `sessions.read` 比對工作階段、`ui.write` 建立設定頁，並用 `plugin.settings.write` 保存設定。讀取磁碟會短暫連線。每個可見且已設定的終端會額外建立一條 SSH 連線，每三秒取樣。請維持分頁標題與連線名稱一致。可以關閉 Monitor 面板。
 
-![Wine 下的兩個 Win32 測試視窗](evidence/auto-keys.png)
+![Wine 下的兩個 Win32 測試視窗](evidence/top-right.png)
 
 設定頁使用原版 Linux beta.2 搭配測試版插件驗證。浮窗使用 Wine 和 Win32 測試宿主驗證，尚未完成原生 Windows 端到端測試。
 
@@ -35,7 +41,7 @@ Rust 原生插件透過 `sessions.read` 比對工作階段、`ui.write` 建立�
 
 - 每個符合設定的可見 SSH Session 透過 Windows OpenSSH 建立額外連線，執行 src/sample.sh 的固定命令，每 3 秒讀取 /proc 與 df。沒有讀取 OxideTerm 密碼、共用其 SSH 傳輸或向終端輸入指令。只比對上述 OpenSSH 金鑰設定，不支援 ProxyJump、互動密碼、需互動輸入的 MFA 或非 Linux 遠端。額外連線會留下登入紀錄。僅在允許額外連線的主機上使用。
 - 主程式沒有提供 HWND 與分頁的直接對照。依父程序、唯一視窗標題、SSH 節點名稱與設定的端點比對。名稱相同、單一節點有多個終端、分割窗格、隱私遮罩或分頁更名時可能隱藏。請勿把其他分頁改成相同名稱。用節點、連線及終端 ID 分開存放 60 秒歷史。長時間無資料會隱藏。
-- 右下角浮層為 282 × 150 實體像素，背景透明可調，點擊穿透，不占用終端版面。磁碟顯示根目錄或 df 列出的 /dev 掛載點。網路速率加總非 lo 介面，虛擬網卡可能重複計算。Windows 高 DPI、多螢幕和原生 Windows 主程式整合尚未實測。
+- 預設右上角浮層為 282 × 150 實體像素，背景透明可調，把手以外的區域可穿透點擊，不占用終端版面。磁碟顯示根目錄或 df 列出的 /dev 掛載點。網路速率加總非 lo 介面，虛擬網卡可能重複計算。Windows 高 DPI、多螢幕和原生 Windows 主程式整合尚未實測。
 - beta.2 的 hostTools.runExtension 在 Linux 測試中兩次逾時，這一版沒有請求 host_tools.custom.execute。Windows 版本使用系統 OpenSSH，請留意本機程序的作業系統權限。
 
 ## 0.1.0 歷史測試

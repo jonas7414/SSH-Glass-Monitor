@@ -1,6 +1,8 @@
 // All HWND and GDI resources live on this thread. The protocol thread never calls Win32.
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
+#[path = "win_grip.rs"]
+mod grip;
 use std::{
     mem::{size_of, zeroed},
     ptr::{null, null_mut},
@@ -41,7 +43,7 @@ unsafe fn parent() -> u32 {
 }
 struct Windows {
     pid: u32,
-    list: Vec<(HWND, String, POINT)>,
+    list: Vec<(HWND, String, RECT)>,
 }
 unsafe extern "system" fn collect(h: HWND, arg: LPARAM) -> BOOL {
     let a = &mut *(arg as *mut Windows);
@@ -65,13 +67,11 @@ unsafe extern "system" fn collect(h: HWND, arg: LPARAM) -> BOOL {
     {
         return 1;
     }
-    let mut p = POINT {
-        x: rect.right,
-        y: rect.bottom,
-    };
-    if ClientToScreen(h, &mut p) != 0 {
+    let mut origin: POINT = zeroed();
+    if ClientToScreen(h, &mut origin) != 0 {
+        OffsetRect(&mut rect, origin.x, origin.y);
         a.list
-            .push((h, String::from_utf16_lossy(&title[..len as usize]), p))
+            .push((h, String::from_utf16_lossy(&title[..len as usize]), rect));
     }
     1
 }
@@ -83,6 +83,7 @@ unsafe extern "system" fn handler(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     }
 }
 struct Hud {
+    grip: HWND,
     h: HWND,
     stamp: Option<(Instant, u8, String, String)>,
     pos: (i32, i32),
@@ -110,9 +111,10 @@ unsafe fn run_ui(shared: Shared) {
         lpszClassName: class,
         ..zeroed()
     };
-    if RegisterClassW(&wc) == 0 {
+    if RegisterClassW(&wc) == 0 || !grip::register(module) {
         return;
     }
+    let mut offsets = HashMap::new();
     let mut huds = HashMap::<HWND, Hud>::new();
     loop {
         let mut msg = zeroed();
@@ -149,7 +151,8 @@ unsafe fn run_ui(shared: Shared) {
                     .is_none_or(|hud| hud.stamp.as_ref() != Some(&stamp));
                 (stamp, change.then(|| series.points.clone()))
             };
-            let pos = (p.x - WIDTH - 16, p.y - HEIGHT - 20);
+            let grip = huds.get(owner).map_or(null_mut(), |hud| hud.grip);
+            let pos = grip::position(*owner, grip, p, &mut offsets);
             let hud = huds.entry(*owner).or_insert_with(|| {
                 let h = CreateWindowExW(
                     WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
@@ -166,6 +169,7 @@ unsafe fn run_ui(shared: Shared) {
                     null(),
                 );
                 Hud {
+                    grip: grip::create(module, h),
                     h,
                     stamp: None,
                     pos,
@@ -181,6 +185,7 @@ unsafe fn run_ui(shared: Shared) {
                 hud.stamp = Some(stamp);
                 hud.pos = pos;
                 ShowWindow(hud.h, SW_SHOWNOACTIVATE);
+                grip::move_to(hud.grip, pos);
             } else if hud.pos != pos
                 && SetWindowPos(
                     hud.h,
@@ -192,13 +197,21 @@ unsafe fn run_ui(shared: Shared) {
                     SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
                 ) != 0
             {
-                hud.pos = pos
+                hud.pos = pos;
+                grip::move_to(hud.grip, pos);
             }
             keep.insert(*owner);
         }
         huds.retain(|o, _| keep.contains(o));
+        offsets.retain(|h, _| IsWindow(*h) != 0);
         shared.lock().unwrap().visible = shown;
-        std::thread::sleep(Duration::from_millis(40));
+        MsgWaitForMultipleObjects(
+            0,
+            null(),
+            0,
+            if grip::dragging() { 12 } else { 40 },
+            QS_ALLINPUT,
+        );
     }
 }
 unsafe fn label(dc: HDC, x: i32, y: i32, color: u32, s: &str) {
