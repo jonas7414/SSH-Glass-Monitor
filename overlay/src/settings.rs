@@ -195,7 +195,16 @@ impl Settings {
             controls.extend([
        json!({"kind":"select","id":"host","label":"SSH host","value":self.selected,"options":hosts,"disabled":self.pending.is_some()}),
        json!({"kind":"statusBadge","label":endpoint,"text":endpoint,"tone":"info"}),
-       json!({"kind":"text","id":"identityFile","label":"Private key file (optional)","placeholder":"Use OpenSSH defaults or agent","value":self.draft["identityFile"].as_str().unwrap_or("")}),
+            ]);
+            if self.draft["identityFile"]
+                .as_str()
+                .is_some_and(|path| !path.is_empty())
+            {
+                controls.push(json!({"kind":"button","id":"autoKey","label":"Use automatic SSH key instead of saved key","disabled":busy}));
+            } else {
+                controls.push(json!({"kind":"markdown","text":"SSH key · Automatic (OpenSSH config, agent or default keys)"}));
+            }
+            controls.extend([
        json!({"kind":"text","id":"knownHostsFile","label":"Known hosts file (optional)","placeholder":"Use OpenSSH known_hosts","value":self.draft["knownHostsFile"].as_str().unwrap_or("")}),
        json!({"kind":"button","id":"scan","label":"Load disks","disabled":busy}),
        json!({"kind":"select","id":"disk","label":"Disk","value":self.draft["mount"],"options":disks,"disabled":busy}),
@@ -263,7 +272,11 @@ impl Settings {
                     self.opacity = n
                 }
             }
-            ("input", "identityFile" | "knownHostsFile") if self.draft.is_object() => {
+            ("click", "autoKey") if self.scan.is_none() && self.draft.is_object() => {
+                self.draft.as_object_mut().unwrap().remove("identityFile");
+                self.notice = "Automatic key selection enabled. Save to apply.".into();
+            }
+            ("input", "knownHostsFile") if self.draft.is_object() => {
                 self.scan = None;
                 self.draft[id] = json!(value.trim().trim_matches('"'));
                 return Ok(());
@@ -341,6 +354,11 @@ mod tests {
         change(&mut s, "opacity", "101");
         assert_eq!(s.opacity, 75);
         change(&mut s, "host", "a");
+        assert_eq!(s.draft["identityFile"], "key");
+        s.event(&json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,"type":"click","controlId":"autoKey"}})).unwrap();
+        assert!(s.draft.get("identityFile").is_none());
+        assert_eq!(s.saved["hosts"]["a"]["identityFile"], "key");
+        assert_eq!(s.draft["mount"], "/backup pool");
         let mut changed = node;
         changed["username"] = json!("other");
         s.refresh(&json!([changed])).unwrap();

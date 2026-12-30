@@ -4,30 +4,36 @@
 
 Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.0 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.0/SSH-Glass-0.2.0-Windows-x64.zip)
+[Download v0.2.1 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.1/SSH-Glass-0.2.1-Windows-x64.zip)
 
-![Settings in the official Linux beta.2 test environment](evidence/reopened.png)
+![Earlier 0.2.0 settings on Linux beta.2, before automatic key selection](evidence/reopened.png)
 
 ## Install on OxideTerm 2.7.0-beta.2
 
 1. Install Windows OpenSSH Client. You need direct, non-interactive key or agent access and a verified host key in OpenSSH’s known_hosts. OxideTerm’s stored passwords and trust decisions are separate.
 2. Disable any previous version. In **Plugin Manager → Installed → Open Directory**, create `io.github.oxide-hud` and extract the Windows ZIP into it. Check that `plugin.json` sits directly in this folder. Use **Refresh** and enable **SSH Glass Monitor**. Review the native process permissions before enabling.
 3. Connect to a Linux SSH profile with a unique name and one terminal. **SSH Glass Settings** opens on first activation. Reopen it from **SSH Glass** in the sidebar. This is a plugin tab. Beta.2 does not expose dynamic controls on the generic plugin details page.
-4. Select **SSH host**. Optionally supply private key and known_hosts file paths. Click **Load disks**, select **Disk** and set **Overlay opacity** (10–100%, shared by all hosts). Click **Save and monitor**, then switch back to the terminal. Repeat for each host. Use **Stop monitoring** to remove a saved profile.
+4. Select **SSH host**. SSH key selection is automatic. Only a custom known_hosts path is optional. Click **Load disks**, select **Disk** and set **Overlay opacity** (10–100%, shared by all hosts). Click **Save and monitor**, then switch back to the terminal. Repeat for each host. Use **Stop monitoring** to remove a saved profile.
 
 **Beta.2 import issue** — Import Package recognized the ZIP preview but stalled on Install in both Linux tests. Use the directory method above. Upgrading from 0.1.0 requires selecting your hosts again. The plugin ignores the old hud.json.
+
+## Automatic SSH keys
+
+Both **Load disks** and monitoring look for one matching IdentityFile in `%USERPROFILE%\.ssh\config`. Use a literal Host or a simple HostName alias matching the session address, with matching User and Port when specified. Absolute and ~/ paths are supported. Wildcards and Match blocks are skipped. Include, conflicting keys or no match leave authentication to OpenSSH's agent and default keys. SSH Glass does not scan private keys or execute config commands. Verify the host fingerprint in OpenSSH first.
+
+OxideTerm beta.2 hides its saved key paths. A key available only in OxideTerm cannot be reused. Existing 0.2.0 overrides are preserved until you click **Use automatic SSH key instead of saved key** and **Save and monitor**. The settings screenshot above shows the older UI.
 
 ## How it works
 
 The native Rust plugin requests `sessions.read`, `ui.write` and `plugin.settings.write` for session matching, controls and persistent plugin storage. Loading disks starts a short OpenSSH connection. Each configured visible session uses a separate SSH login for a fixed sampling script every three seconds. Keep the tab title identical to the profile name. The Monitor panel may stay closed.
 
-![Win32 fixture under Wine with two independent disks](evidence/windows-020.png)
+![Win32 fixture under Wine with two independent disks](evidence/auto-keys.png)
 
 The screenshots show the official Linux beta with a test build and Win32 test windows under Wine. Native Windows end-to-end verification is pending.
 
 ## Behavior and limits
 
-- The plugin starts a separate Windows OpenSSH connection for each visible, configured session. A fixed script reads `/proc` and `df` every 3 seconds. The extra login may appear in server logs. The plugin does not read stored OxideTerm passwords or type into the terminal. It ignores local SSH configuration files. ProxyJump, interactive passwords and interactive MFA are unsupported.
+- The plugin starts a separate Windows OpenSSH connection for each visible, configured session. A fixed script reads `/proc` and `df` every 3 seconds. The extra login may appear in server logs. The plugin does not read stored OxideTerm passwords or type into the terminal. Only the identity mapping described above is used. ProxyJump, interactive passwords and interactive MFA are unsupported.
 - OxideTerm does not expose a direct mapping from tabs to native window handles. The plugin matches the parent process, unique title, node label and configured endpoint. Duplicate names, multiple terminals on one node, split panes, privacy masking or renamed tabs can hide the overlay. Avoid naming unrelated tabs after SSH profiles.
 - The 282 × 150 pixel overlay keeps 60 seconds of history per node, connection and terminal ID. Stale readings disappear. Disk usage covers the root filesystem and mounts backed by devices under `/dev`. Network rates sum all interfaces except `lo`, so virtual interfaces can double-count traffic.
 - The beta.2 `hostTools.runExtension` API timed out twice in Linux tests. This version uses system OpenSSH and does not request `host_tools.custom.execute`. Review native plugins carefully because they run with your local user permissions.

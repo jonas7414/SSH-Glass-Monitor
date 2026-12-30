@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
+mod identity;
 mod sampler;
 mod settings;
 #[cfg(windows)]

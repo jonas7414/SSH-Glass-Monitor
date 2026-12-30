@@ -1,7 +1,7 @@
-Download **SSH-Glass-0.2.0-Windows-x64.zip** for OxideTerm 2.7.0-beta.2. [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.0/README.zh-TW.md)
+**SSH Glass Monitor 0.2.1** for Windows x64 and OxideTerm 2.7.0-beta.2 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.1/README.zh-TW.md)
 
-- Select a connected SSH profile, load Linux mount points and set global opacity in **SSH Glass Settings**. Save separate disks per host. No PowerShell, JSON editing or OxideTerm patches.
-- In **Plugin Manager → Installed → Open Directory**, extract the ZIP into `io.github.oxide-hud` with plugin.json directly inside. Refresh and enable. Beta.2’s Import Package preview worked but Install stalled in Linux tests.
-- The settings tab opens automatically on first use and is available from the SSH Glass sidebar. Reconfigure old 0.1.0 profiles here.
-- Requires direct Windows OpenSSH access with a verified host key and non-interactive key or agent authentication. Disk discovery and sampling use additional SSH connections.
-- Tested settings on the official Linux beta with a Linux test build and Windows overlays under Wine with a Win32 fixture. Native Windows end-to-end testing is pending.
+- SSH key selection is automatic for disk discovery and monitoring. No private key path entry is needed. The plugin checks simple matching OpenSSH IdentityFile entries, otherwise OpenSSH uses its agent and default keys.
+- Previous manual overrides remain active until you select **Use automatic SSH key instead of saved key** and save.
+- OxideTerm-only credentials remain private. A verified OpenSSH host key and non-interactive key access are required.
+- Disable the previous version, extract the Windows ZIP to the io.github.oxide-hud folder in **Plugin Manager → Open Directory**, refresh and enable. Beta.2 ZIP import can stall.
+- Tested with two distinct keys, two SSH endpoints and disk discovery in a Win32 test host under Wine. Native Windows end-to-end testing remains pending.

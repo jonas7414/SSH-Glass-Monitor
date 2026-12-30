@@ -169,7 +169,12 @@ fn ssh(cfg: &Value) -> io::Result<Command> {
         "-oForwardAgent=no",
         "-oClearAllForwardings=yes",
     ]);
-    if let Some(path) = cfg["identityFile"].as_str().filter(|s| !s.is_empty()) {
+    let key = cfg["identityFile"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| identity::configured(cfg));
+    if let Some(path) = key.as_deref() {
         cmd.args(["-oIdentitiesOnly=yes", "-i", path]);
     }
     if let Some(path) = cfg["knownHostsFile"]
