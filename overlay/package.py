@@ -12,7 +12,7 @@ out.mkdir(exist_ok=True)
 for kind in ['Windows-x64','source']:
     path=out/f'SSH-Glass-{version}-{kind}.zip'
     with ZipFile(path,'w',ZIP_DEFLATED) as z:
-        for f in ['plugin.json','hud.json','Configure.ps1','README.md']:
+        for f in ['plugin.json','hud.json','Configure.ps1','README.md','README.zh-TW.md']:
             z.write(f)
         z.write(license_file,'LICENSE')
         for f in sorted(Path('evidence').glob('*.png')):
