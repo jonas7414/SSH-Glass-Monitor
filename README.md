@@ -4,7 +4,7 @@
 
 Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.4 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.4/SSH-Glass-0.2.4-Windows-x64.zip) · [Checksums](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.4) · [Details and testing](overlay/README.md)
+[Download v0.2.5 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.5/SSH-Glass-0.2.5-Windows-x64.zip) · [Checksums](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.5) · [Details and testing](overlay/README.md)
 
 ![Live disk menu and scrolling charts in the Win32 test host under Wine with simulated disk rows](overlay/evidence/live-menu.gif)
 
@@ -21,7 +21,7 @@ Monitor Linux CPU, memory, network traffic and disk usage in a click-through ove
 
 With two or more eligible mount points, click the arrow before **Disk**. The menu shows usage and checks the selected path. Choosing a row updates the display immediately and saves the selection for this profile. No additional SSH login is needed. The dark menu uses the overlay opacity. While it is open, usage and charts keep updating in every window. Scroll or use the arrow keys to browse, Enter to select and Esc to close. If the set of mounts changes, the menu closes so a different disk cannot move under the pointer.
 
-Charts scroll locally over a 60-second window with anti-aliased lines and a brief transition on new samples. The displayed numbers come directly from samples taken every three seconds.
+Charts scroll locally at a target of **30 FPS** over a 60-second window. SSH still samples **every 3 seconds**. Only the lines animate between readings. The numbers show the latest measured values. The plugin updates just the chart area when the rest of the overlay stays the same and stops animating when all overlays are hidden.
 
 The list refreshes with each sample. It includes the root filesystem and mounts backed by /dev devices. With one mount the arrow disappears. Only the arrow and drag handle intercept clicks.
 
@@ -45,4 +45,4 @@ The native Rust plugin requests `sessions.read`, `ui.write` and `plugin.settings
 
 ![Win32 fixture under Wine with two independent disks](overlay/evidence/top-right.png)
 
-The recording shows a Win32 test window under Wine with simulated disk rows. Settings were tested separately on the official Linux beta with a test build. Native Windows end-to-end verification is pending.
+The v0.2.4 menu recording shows a Win32 test window under Wine with simulated disk rows. Settings were tested separately on the official Linux beta with a test build. Native Windows end-to-end verification is pending.

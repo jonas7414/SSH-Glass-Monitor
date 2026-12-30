@@ -7,6 +7,8 @@ mod disk_menu;
 mod grip;
 #[path = "win_layer.rs"]
 mod layer;
+#[path = "win_pace.rs"]
+mod pace;
 use layer::Layer;
 use std::{
     mem::{size_of, zeroed},
@@ -103,7 +105,6 @@ struct Hud {
     stamp: Option<Stamp>,
     layer: Layer,
     chart: chart::Chart,
-    next_frame: Instant,
     pos: (i32, i32),
 }
 impl Drop for Hud {
@@ -147,7 +148,6 @@ impl Hud {
             stamp: None,
             layer,
             chart: chart::Chart::default(),
-            next_frame: Instant::now(),
             pos,
         })
     }
@@ -157,9 +157,11 @@ impl Hud {
         module: HINSTANCE,
         pos: (i32, i32),
         change: Option<(Stamp, chart::Samples)>,
+        frame: Option<Instant>,
     ) -> bool {
         let first = self.stamp.is_none();
-        let mut repaint = change.is_some();
+        let full = change.is_some();
+        let mut repaint = full;
         let moved = self.pos != pos;
         let mut controls = first || moved;
         if let Some((stamp, samples)) = change {
@@ -179,16 +181,15 @@ impl Hud {
                 .paint(stamp.alpha, |dc| labels(dc, self.chart.latest(), &stamp));
             self.stamp = Some(stamp);
         }
-        let now = Instant::now();
-        if repaint || now >= self.next_frame {
+        if full || frame.is_some() {
+            let now = frame.unwrap_or_else(Instant::now);
             let bg = self.layer.bg;
             repaint |= self
                 .chart
                 .draw(now, self.layer.pixels(), WIDTH as usize, bg);
-            self.next_frame = now + Duration::from_millis(75);
         }
         if repaint {
-            if !self.layer.present(self.h, pos) {
+            if !self.layer.present(self.h, pos, !full && !moved) {
                 return false;
             }
             if first {
@@ -235,7 +236,12 @@ unsafe fn run_ui(shared: Shared) {
     let mut menu = disk_menu::Menu::default();
     let mut offsets = HashMap::new();
     let mut huds = HashMap::<HWND, Hud>::new();
-    let mut next_tick = Instant::now();
+    let timer = pace::Timer::new();
+    let mut watch = pace::WindowWatch::new(pid);
+    let mut all = Windows { pid, list: vec![] };
+    let mut keep = HashSet::new();
+    let mut next_frame = Instant::now();
+    let mut wake = next_frame;
     loop {
         let mut msg = zeroed();
         while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -246,24 +252,30 @@ unsafe fn run_ui(shared: Shared) {
             DispatchMessageW(&msg);
         }
 
-        // Coalesce pointer messages. A busy mouse should not cause a desktop
-        // enumeration for every event. Pace against a deadline, excluding work.
         let now = Instant::now();
-        if now < next_tick {
-            let remaining = (next_tick - now).as_millis().max(1) as u32;
-            MsgWaitForMultipleObjects(0, null(), 0, remaining, QS_ALLINPUT);
+        if now < wake && !(huds.is_empty() && watch.pending()) {
+            timer.wait(wake - now, !huds.is_empty());
             continue;
         }
-        next_tick = now + Duration::from_millis(if grip::dragging() { 12 } else { 40 });
-        let mut all = Windows { pid, list: vec![] };
-        EnumWindows(Some(collect), &mut all as *mut _ as isize);
-        let mut keep = HashSet::new();
-        let mut shown = HashSet::new();
-        for (owner, title, p) in &all.list {
-            if all.list.iter().filter(|(_, n, _)| n == title).count() != 1 {
-                continue;
+        let frame = cadence::due(&mut next_frame, now).then_some(now);
+        let scan = watch.refresh(now);
+        if scan {
+            all.list.clear();
+            EnumWindows(Some(collect), &mut all as *mut _ as isize);
+            let mut shown = HashSet::new();
+            let mut duplicates = HashSet::new();
+            for (_, title, _) in &all.list {
+                if !shown.insert(title.clone()) {
+                    duplicates.insert(title.clone());
+                }
             }
-            shown.insert(title.clone());
+            all.list.retain(|(_, title, _)| !duplicates.contains(title));
+            shown.retain(|n| !duplicates.contains(n));
+            shared.lock().unwrap().visible = shown;
+            offsets.retain(|h, _| IsWindow(*h) != 0);
+        }
+        keep.clear();
+        for (owner, title, p) in &all.list {
             let change = {
                 let state = shared.lock().unwrap();
                 let Some(key) = state.targets.get(title) else {
@@ -301,8 +313,15 @@ unsafe fn run_ui(shared: Shared) {
                     )
                 })
             };
-            let grip = huds.get(owner).map_or(null_mut(), |hud| hud.grip);
-            let pos = grip::position(*owner, grip, p, &mut offsets);
+            let pos = match huds.get(owner) {
+                Some(hud) if !scan && !grip::active() => hud.pos,
+                previous => grip::position(
+                    *owner,
+                    previous.map_or(null_mut(), |h| h.grip),
+                    p,
+                    &mut offsets,
+                ),
+            };
             let hud = match huds.entry(*owner) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
@@ -312,15 +331,20 @@ unsafe fn run_ui(shared: Shared) {
                     e.insert(h)
                 }
             };
-            if IsWindow(hud.h) == 0 || !hud.update(module, pos, change) {
+            if (scan && IsWindow(hud.h) == 0) || !hud.update(module, pos, change, frame) {
                 continue;
             }
             keep.insert(*owner);
         }
         huds.retain(|o, _| keep.contains(o));
         menu.update(&huds, &shared, module);
-        offsets.retain(|h, _| IsWindow(*h) != 0);
-        shared.lock().unwrap().visible = shown;
+        wake = if huds.is_empty() {
+            now + Duration::from_millis(200)
+        } else if grip::dragging() {
+            next_frame.min(now + Duration::from_millis(12))
+        } else {
+            next_frame
+        };
     }
 }
 unsafe fn label(dc: HDC, x: i32, y: i32, color: u32, s: &str) {

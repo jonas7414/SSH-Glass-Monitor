@@ -4,11 +4,12 @@ use std::{collections::VecDeque, time::Instant};
 
 pub type Samples = VecDeque<(Instant, [f64; 4])>;
 pub const COLORS: [u32; 4] = [0x62bfff, 0xd09eff, 0x65e7bc, 0xffca67];
-const W: usize = 108;
+pub const W: usize = 108;
 const H: usize = 20;
-const LEFT: usize = 159;
-const TOP: usize = 32;
+pub const LEFT: usize = 159;
+pub const TOP: usize = 32;
 const STEP: usize = 22;
+pub const BOTTOM: usize = TOP + 3 * STEP + H;
 const SPAN: f64 = 103.;
 const GAP: f64 = 8.;
 
@@ -17,6 +18,7 @@ pub struct Chart {
     samples: Samples,
     scale: [f64; 4],
     old_scale: [f64; 4],
+    palette: Option<Box<[[u32; 256]; 4]>>,
 }
 
 impl Chart {
@@ -40,7 +42,16 @@ impl Chart {
         &self.samples.back().unwrap().1
     }
 
-    pub fn draw(&self, now: Instant, pixels: &mut [u32], stride: usize, bg: u32) -> bool {
+    pub fn draw(&mut self, now: Instant, pixels: &mut [u32], stride: usize, bg: u32) -> bool {
+        // Coverage zero is the background. Rebuild the 4 KiB color table
+        // only when opacity changes, instead of blending each moving pixel.
+        if self.palette.as_ref().is_none_or(|p| p[0][0] != bg) {
+            self.palette =
+                Some(Box::new(COLORS.map(|color| {
+                    std::array::from_fn(|a| over(color, bg, a as u8))
+                })));
+        }
+        let palette = self.palette.as_ref().unwrap();
         let mut changed = false;
         let last = self.samples.back().unwrap().0;
         let elapsed = now.saturating_duration_since(last).as_secs_f64();
@@ -48,7 +59,7 @@ impl Chart {
         // show the unmodified sample, even during this transition.
         let t = (elapsed / 0.32).min(1.);
         let ease = t * t * (3. - 2. * t);
-        for (index, color) in COLORS.into_iter().enumerate() {
+        for (index, colors) in palette.iter().enumerate() {
             let mut mask = [0u8; W * H];
             let mut prev = None;
             for (time, v) in &self.samples {
@@ -75,11 +86,7 @@ impl Chart {
             for (row, alpha) in mask.as_chunks::<W>().0.iter().enumerate() {
                 let start = (TOP + STEP * index + row) * stride + LEFT;
                 for (px, &amount) in pixels[start..start + W].iter_mut().zip(alpha) {
-                    let next = if amount == 0 {
-                        bg
-                    } else {
-                        over(color, bg, amount)
-                    };
+                    let next = colors[amount as usize];
                     if *px != next {
                         *px = next;
                         changed = true;
@@ -136,17 +143,37 @@ mod tests {
         assert!(chart.draw(t, &mut buffer, 282, 0));
         assert!(!chart.draw(t, &mut buffer, 282, 0));
         let first = buffer.clone();
-        assert!(chart.draw(t + Duration::from_millis(80), &mut buffer, 282, 0));
+        assert!(chart.draw(t + Duration::from_secs_f64(1. / 30.), &mut buffer, 282, 0));
         assert_eq!(*chart.latest(), [85.; 4]);
         let mut changed = 0;
         for (i, (a, b)) in first.iter().zip(buffer).enumerate() {
             if *a != b {
                 assert!((LEFT..LEFT + W).contains(&(i % 282)));
-                assert!((TOP..TOP + 3 * STEP + H).contains(&(i / 282)));
+                assert!((TOP..BOTTOM).contains(&(i / 282)));
                 changed += 1;
             }
         }
         assert!(changed > 0);
+    }
+
+    #[test]
+    fn cached_colors_follow_opacity_changes() {
+        let now = Instant::now();
+        let mut chart = Chart::default();
+        chart.set_samples([(now, [50.; 4])].into());
+        let mut buffer = vec![0; 282 * 150];
+        for bg in [0x80050b12, 0xff0a1625, 0x80050b12] {
+            assert!(chart.draw(now, &mut buffer, 282, bg));
+            assert!(!chart.draw(now, &mut buffer, 282, bg));
+            for (line, color) in COLORS.into_iter().enumerate() {
+                for a in 0..=255 {
+                    assert_eq!(
+                        chart.palette.as_ref().unwrap()[line][a],
+                        over(color, bg, a as u8)
+                    );
+                }
+            }
+        }
     }
     #[test]
     fn new_tip_eases_without_changing_the_reading() {

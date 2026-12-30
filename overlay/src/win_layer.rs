@@ -1,6 +1,7 @@
 // One persistent 32-bit DIB per layered window. GDI paints labels only on
 // content changes. Chart frames edit the same premultiplied buffer in place.
 use super::*;
+use std::ptr::null;
 
 pub struct Layer {
     dc: HDC,
@@ -77,24 +78,50 @@ impl Layer {
         }
     }
 
-    pub unsafe fn present(&self, h: HWND, pos: (i32, i32)) -> bool {
+    pub unsafe fn present(&self, h: HWND, pos: (i32, i32), charts_only: bool) -> bool {
+        let dirty = RECT {
+            left: chart::LEFT as i32,
+            top: chart::TOP as i32,
+            right: (chart::LEFT + chart::W) as i32,
+            bottom: chart::BOTTOM as i32,
+        };
+        let origin = POINT { x: 0, y: 0 };
+        let dest = POINT { x: pos.0, y: pos.1 };
+        let size = SIZE {
+            cx: WIDTH,
+            cy: self.height,
+        };
+        let blend = BLENDFUNCTION {
+            BlendOp: 0,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: 1,
+        };
+        if charts_only {
+            let info = UPDATELAYEREDWINDOWINFO {
+                cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                hdcSrc: self.dc,
+                pptSrc: &origin,
+                psize: &size,
+                pblend: &blend,
+                dwFlags: ULW_ALPHA,
+                prcDirty: &dirty,
+                pptDst: null(),
+                ..zeroed()
+            };
+            if UpdateLayeredWindowIndirect(h, &info) != 0 {
+                return true;
+            }
+        }
         UpdateLayeredWindow(
             h,
             null_mut(),
-            &POINT { x: pos.0, y: pos.1 },
-            &SIZE {
-                cx: WIDTH,
-                cy: self.height,
-            },
+            &dest,
+            &size,
             self.dc,
-            &POINT { x: 0, y: 0 },
+            &origin,
             0,
-            &BLENDFUNCTION {
-                BlendOp: 0,
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: 1,
-            },
+            &blend,
             ULW_ALPHA,
         ) != 0
     }

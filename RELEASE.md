@@ -1,10 +1,9 @@
-**SSH Glass Monitor 0.2.4** for Windows x64 and OxideTerm 2.7.0-beta.2 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.4/README.zh-TW.md)
+**SSH Glass Monitor 0.2.5** for Windows x64 and OxideTerm 2.7.0-beta.2 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.5/README.zh-TW.md)
 
-- The disk menu now matches the overlay’s dark translucent background and opacity. Usage and charts update across windows while the menu stays open.
-- Scroll or use the arrow keys to browse. Press Enter to select or Esc to dismiss. A change in the set of mounts closes the list to prevent accidental selection.
-- Anti-aliased charts scroll locally between SSH readings. Numeric measurements still update every three seconds. No extra SSH commands are required.
-- Disable the previous version, extract the Windows ZIP into the io.github.oxide-hud folder in **Plugin Manager → Open Directory**, refresh and enable. Beta.2 ZIP import can stall.
+- Charts now target **30 FPS** across visible overlays, including while the disk menu is open. SSH still samples **every 3 seconds**. The displayed numbers come directly from those readings.
+- The plugin uses a shared frame timer, skips missed frames and updates only the chart area during scrolling. Window changes trigger position checks. Animation pauses when all overlays are hidden.
+- No new plugin permissions or changes to saved profiles are required.
 
-Recorded in a Win32 test host under Wine using SSH and simulated disk rows. Native Windows end-to-end verification is pending.
+To upgrade, disable the plugin and extract the Windows ZIP into the existing `io.github.oxide-hud` folder under **Plugin Manager → Installed → Open Directory**. Refresh and enable the plugin. Beta.2 ZIP import can stall.
 
-![Live disk selector](https://raw.githubusercontent.com/jonas7414/SSH-Glass-Monitor/v0.2.4/overlay/evidence/live-menu.gif)
+Tested with two Win32 windows and two SSH connections under Wine. Native Windows end-to-end verification is pending.

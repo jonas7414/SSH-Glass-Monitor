@@ -6,6 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 #[cfg(any(windows, test))]
+mod cadence;
+#[cfg(any(windows, test))]
 mod chart;
 mod identity;
 mod sampler;

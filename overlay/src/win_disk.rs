@@ -437,6 +437,6 @@ impl Popup {
             }
         }
         self.dirty = false;
-        self.layer.present(self.h, self.pos)
+        self.layer.present(self.h, self.pos, false)
     }
 }

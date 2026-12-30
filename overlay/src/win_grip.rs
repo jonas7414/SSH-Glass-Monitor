@@ -21,6 +21,9 @@ thread_local! {
     static RESET: Cell<HWND> = const { Cell::new(null_mut()) };
 }
 
+pub fn active() -> bool {
+    dragging() || !RESET.get().is_null()
+}
 pub fn dragging() -> bool {
     DRAG.get().is_some()
 }
