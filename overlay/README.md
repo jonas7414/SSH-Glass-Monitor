@@ -21,27 +21,35 @@ Monitor Linux CPU, memory, network traffic and disk usage in a click-through ove
 
 ![Settings on OxideTerm Linux beta.2 using a test build and simulated host data](evidence/settings.png)
 
-## Check capacity and switch disks
+## Monitoring and disk usage
 
-The overlay follows the active OxideTerm application theme, including system appearance changes when **Follow system** is on. **Disk** shows the mount point, a horizontal usage bar and the measured percentage. The bar uses the theme’s success color below 70%, warning color at 70–89% and error color from 90%. Missing readings show an empty track and a dash.
+The overlay and disk menu share the same opacity and follow the OxideTerm theme. Choose **Follow system** in OxideTerm to match Windows appearance.
 
-Hover over a **Disk bar** on the overlay or in the menu for about 0.2 seconds to see the full mount path, **Used**, **Available** and **Total**. Long paths wrap. Available space comes from the same `df -Pk` sample and excludes reserved blocks. The tooltip disappears when you move away. It passes clicks through and makes no extra SSH requests.
+- **Switch disks** by clicking the arrow before **Disk** and choosing a mount point. The arrow appears when multiple mounts are available. A check mark shows the current selection. The plugin saves your choice per host without reconnecting to SSH.
+- **Check capacity** by hovering over a usage bar on the overlay or in the menu for about 0.2 seconds. The tooltip shows the full mount path, **Used**, **Available** and **Total**. Long paths wrap. The tooltip passes clicks through and disappears when you move away.
+- The **usage bar** shows the theme’s success color below 70%, warning color at 70–89% and error color at 90% or above. Missing readings show an empty track and a dash.
 
-![Disk capacity on hover](evidence/disk-hover.png)
+These Windows examples use a sample host and simulated readings. Watch the 12-second demo in [dark mode](https://github.com/jonas7414/SSH-Glass-Monitor/blob/main/overlay/evidence/ssh-glass-demo-dark.gif) or [light mode](https://github.com/jonas7414/SSH-Glass-Monitor/blob/main/overlay/evidence/ssh-glass-demo-light.gif).
 
-With two or more eligible mount points, click the arrow before **Disk**. The menu shows usage and checks the selected path. Choosing a row updates the display immediately and saves the selection for this profile. No additional SSH login is needed. The menu shares the overlay’s theme and opacity. While it is open, usage and charts keep updating in every window. Scroll or use the arrow keys to browse, Enter to select and Esc to close. If the set of mounts changes, the menu closes so a different disk cannot move under the pointer.
+| Feature | Dark | Light |
+| --- | --- | --- |
+| Overlay | ![Root filesystem at 47% usage · dark](evidence/ssh-glass-panel-dark.png) | ![Root filesystem at 47% usage · light](evidence/ssh-glass-panel-light.png) |
+| Disk menu | ![Usage for /, /data and /backup · dark](evidence/ssh-glass-menu-dark.png) | ![Usage for /, /data and /backup · light](evidence/ssh-glass-menu-light.png) |
+| Capacity tooltip | ![/backup with 92 GiB used, 8 GiB available and 100 GiB total · dark](evidence/ssh-glass-capacity-dark.png) | ![/backup with 92 GiB used, 8 GiB available and 100 GiB total · light](evidence/ssh-glass-capacity-light.png) |
+
+The menu refreshes with each sample and lists the root filesystem and mounts backed by `/dev` devices. Scroll or use the arrow keys to browse, Enter to select and Esc to close. Charts and usage keep updating while the menu is open. If the set of mounts changes, the menu closes so a different disk cannot move under the pointer.
+
+The tooltip uses the same `df -Pk` sample without extra SSH requests. Available space excludes reserved blocks, so it can be less than the total minus the used space.
+
+## Charts and background sampling
 
 Charts scroll locally at a target of **30 FPS** over a 60-second window. SSH still samples **every 3 seconds**. Only the lines animate between readings. The numbers show the latest measured values. The plugin updates just the chart area when the rest of the overlay stays the same and stops animating when all overlays are hidden.
 
 Switching tabs hides the overlay while existing monitors keep sampling active SSH sessions. The overlay returns automatically when you switch back. Disconnecting or clicking **Stop** ends monitoring. New logins and retries only start when the matching tab is visible.
 
-The list refreshes with each sample. It includes the root filesystem and mounts backed by /dev devices. With one mount the arrow disappears. Only the arrow and drag handle intercept clicks.
-
-![GitHub Dark](evidence/panel-dark.png) ![Code Light](evidence/panel-light.png)
-
 ## Move the overlay
 
-The overlay starts at the top right below the tabs. **Drag the six-dot handle** to reposition it. **Right-click the handle** to reset. Clicks on the chart and values pass through to the terminal. Each window keeps its own position while the plugin runs. Closing the window or restarting the plugin resets it.
+The overlay starts at the top right below the tabs. **Drag the six-dot handle** to reposition it. **Right-click the handle** to reset. With the menu closed, only the handle and the disk arrow intercept clicks. Clicks on the charts and values pass through to the terminal. Each window keeps its own position while the plugin runs. Closing the window or restarting the plugin resets it.
 
 ![One overlay moved while the other remained at the top right](evidence/dragged.png)
 
@@ -55,7 +63,7 @@ OxideTerm beta.2 hides its saved key paths. A key available only in OxideTerm ca
 
 The native Rust plugin requests `sessions.read`, `ui.write` and `plugin.settings.write` for session matching, controls and persistent plugin storage. Loading disks starts a short OpenSSH connection. Each configured visible session uses a separate SSH login for a fixed sampling script every three seconds. Keep the tab title identical to the profile name. The Monitor panel may stay closed.
 
-Theme changes were verified in stock Linux beta.2. The Windows overlay screenshots use a Win32 test host under Wine, theme colors from OxideTerm and simulated readings delivered over SSH. Native Windows end-to-end verification is pending.
+Theme changes were verified in stock Linux beta.2. Overlay interaction tests used a Win32 test host under Wine and simulated readings delivered over SSH. Native Windows end-to-end verification is pending.
 
 ## Behavior and limits
 
