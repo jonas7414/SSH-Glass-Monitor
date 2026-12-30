@@ -16,6 +16,7 @@ mod identity;
 #[cfg(any(windows, test))]
 mod meter;
 mod poll;
+mod processes;
 use poll::PollInterval;
 mod sampler;
 mod settings;
@@ -180,6 +181,8 @@ struct State {
     titles: titles::Titles,
     targets: HashMap<String, Key>,
     stats: HashMap<Key, Series>,
+    #[cfg(windows)]
+    lookups: HashMap<Key, sampler::Access>,
     alpha: u8,
     theme: Theme,
 }

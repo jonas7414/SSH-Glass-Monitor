@@ -53,6 +53,7 @@ fn readout(id: &str, icon: &str, value: &str) -> Value {
 #[derive(Clone, PartialEq)]
 pub struct Preview {
     pub fields: details::Fields,
+    pub top: processes::Options,
     pub mount: String,
     pub poll: PollInterval,
     pub opacity: u64,
@@ -136,6 +137,7 @@ impl Settings {
     fn preview(&self) -> Preview {
         Preview {
             fields: details::Fields::for_host(&self.draft),
+            top: processes::Options::for_host(&self.draft),
             mount: self.draft["mount"].as_str().unwrap_or("/").to_owned(),
             poll: PollInterval::for_host(&self.draft),
             opacity: self.opacity,
@@ -346,6 +348,7 @@ impl Settings {
     fn appearance(&self) -> Value {
         let mut fields = details::OPTIONS
             .iter()
+            .chain(processes::OPTIONS.iter())
             .map(|(id, label)| {
                 json!({"kind":"checkbox","id":id,"label":label,
                 "value":self.draft[*id] == true,"disabled":self.pending.is_some()})
@@ -464,7 +467,12 @@ impl Settings {
         }
         let value = p["value"].as_str().unwrap_or("");
         match (p["type"].as_str().unwrap_or(""), id) {
-            ("change", id) if details::OPTIONS.iter().any(|(key, _)| *key == id) => {
+            ("change", id)
+                if details::OPTIONS
+                    .iter()
+                    .chain(processes::OPTIONS.iter())
+                    .any(|(key, _)| *key == id) =>
+            {
                 if let Some(checked) = p["value"].as_bool() {
                     self.draft[id] = json!(checked);
                 }
@@ -564,7 +572,11 @@ mod tests {
         change(&mut s, "host", "beta");
         change(&mut s, "showUsers", "true");
         assert!(!s.preview().layout().contains("Users"));
-        for (i, (id, _)) in details::OPTIONS.iter().enumerate() {
+        for (i, (id, _)) in details::OPTIONS
+            .iter()
+            .chain(processes::OPTIONS.iter())
+            .enumerate()
+        {
             s.event(&json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,"type":"change","controlId":id,"value":true}})).unwrap();
             let control = &s.appearance()["children"][0]["children"][i];
             assert_eq!(control["kind"], "checkbox");
@@ -573,6 +585,8 @@ mod tests {
         change(&mut s, "opacity", "85");
         change(&mut s, "pollSeconds", "60");
         let sample = s.preview().layout();
+        assert!(s.preview().top.enabled(processes::Metric::Cpu));
+        assert!(s.preview().top.enabled(processes::Metric::Ram));
         assert_eq!(s.preview().opacity, 85);
         for expected in ["Uptime", "Boot", "Load avg", "Users", "20m"] {
             assert!(sample.contains(expected));
@@ -600,8 +614,12 @@ mod tests {
             .unwrap();
         change(&mut s, "host", "alpha");
         assert!(s.preview().fields.example().rows.is_empty());
+        assert!(!s.preview().top.enabled(processes::Metric::Cpu));
+        assert!(!s.preview().top.enabled(processes::Metric::Ram));
         change(&mut s, "host", "beta");
         assert_eq!(s.preview().layout(), sample);
+        assert!(s.preview().top.enabled(processes::Metric::Cpu));
+        assert!(s.preview().top.enabled(processes::Metric::Ram));
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、取樣間隔、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-[下載 Windows x64 v0.2.13](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.13/SSH-Glass-0.2.13-Windows-x64.zip)
+[下載 Windows x64 v0.2.14](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.14/SSH-Glass-0.2.14-Windows-x64.zip)
 
 ## 安裝到 OxideTerm 2.7.0-beta.2
 
@@ -23,19 +23,29 @@
 
 ### 系統資訊與樣式預覽
 
-選好 **SSH host**，即可在 **System details** 個別勾選下列三項。三項預設都關閉，升級時會保留已儲存的選項。
+選好 **SSH host**，即可在 **System details** 個別勾選下列選項。所有選項預設都關閉，升級時會保留已儲存的選項。
 
 | 選項 | 浮窗顯示內容 |
 | --- | --- |
 | **Uptime and boot time** | 開機至今的運行時間，以及伺服器當地的開機日期、時間與 UTC 時差。 |
 | **Load average** | 從左到右依序為最近 1、5、15 分鐘的 Linux 平均負載。數字代表系統的工作需求，多核心主機即使負載超過 1 也可能運作正常。 |
 | **Logged-in users** | 平常只顯示不同登入帳號的人數。滑鼠移到 **Users** 這一列可查看每次登入的完整帳號、來源 IP 與登入時間。 |
+| **CPU Top 5 on hover** | 滑鼠停在 CPU 列時，列出最近約 0.25 秒內 CPU 使用率最高的 5 個程序。單一邏輯核心滿載為 100%，多執行緒程序可能超過 100%。 |
+| **RAM Top 5 on hover** | 滑鼠停在 RAM 列時，列出常駐記憶體（RSS）用量最高的 5 個程序，百分比為各自占主機總記憶體的比例。 |
 
 勾選後，設定頁會立即更新預覽。在 Windows 按 **Preview actual size**，還能用可拖曳的原尺寸浮窗查看主題、不透明度、磁碟與曲線時間範圍。兩種預覽都使用本機範例資料。按 **Save & monitor** 後，同一主機的所有視窗會套用這些選項，沿用現有監控連線與曲線歷史。
 
 ![原版 OxideTerm Linux beta.2 的設定頁與範例預覽](evidence/settings-details.png)
 
 ![Wine 下的原尺寸範例預覽](evidence/preview-details.png) ![Wine 下的 Win32 測試視窗顯示 SSH 取樣與範例登入紀錄](evidence/live-details.png)
+
+### CPU 與 RAM 程序排行榜
+
+兩個開關可依主機分別設定，預設關閉。關閉時數字和曲線照常顯示。勾選後按 **Preview actual size**，將滑鼠停在 CPU 或 RAM 列即可用範例資料試看。按 **Save & monitor** 後，切回 SSH 終端查看實際資料。提示窗可穿透點擊，移開滑鼠即隱藏。
+
+![CPU 前五名範例，Wine 下的 Windows 預覽](evidence/cpu-top.png) ![RAM 前五名範例，Wine 下的 Windows 預覽](evidence/ram-top.png)
+
+滑鼠停留約 0.2 秒才會透過既有的 SSH 監控連線查詢。共用連線的視窗也共用快取，CPU 和 RAM 各自按主機取樣間隔更新，最短為 3 秒。移開後停止發出新查詢。遠端只回傳最多 5 筆 PID、程序短名稱與使用率，不讀取命令列參數。排行榜需要 Linux 的 `/proc`、`awk` 和 `getconf`，CPU 另需支援小數秒的 `sleep`。只能列出 SSH 帳號可讀取的程序。
 
 ### 登入明細
 

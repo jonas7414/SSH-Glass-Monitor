@@ -4,7 +4,7 @@
 
 Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, poll interval, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.13 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.13/SSH-Glass-0.2.13-Windows-x64.zip)
+[Download v0.2.14 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.14/SSH-Glass-0.2.14-Windows-x64.zip)
 
 ## Install on OxideTerm 2.7.0-beta.2
 
@@ -23,19 +23,29 @@ In **Connection**, select a host, choose **1, 2, 3, 5, 10, 15, 30 or 60 seconds*
 
 ### System details and preview
 
-Select an **SSH host**, then choose any of the three **System details** options. Each option defaults to off. Upgrades keep your saved choices.
+Select an **SSH host**, then choose the **System details** options you want. Each option defaults to off. Upgrades keep your saved choices.
 
 | Option | What the card shows |
 | --- | --- |
 | **Uptime and boot time** | Elapsed time since boot and the server’s local boot date, time and UTC offset. |
 | **Load average** | Linux load averages over 1, 5 and 15 minutes, from left to right. These measure demand on the system and can exceed 1 even on a healthy multi-core host. |
 | **Logged-in users** | The number of distinct accounts. Hover over the **Users** row for each login’s full account name, source IP address and login time. |
+| **CPU Top 5 on hover** | Hover over CPU to rank processes by CPU time over roughly 0.25 seconds. One busy logical core counts as 100%, so a multithreaded process can exceed 100%. |
+| **RAM Top 5 on hover** | Hover over RAM to rank processes by resident memory (RSS) as a percentage of total host memory. |
 
 The inline preview updates as you edit. On Windows, **Preview actual size** shows a draggable sample card with the selected theme, opacity, disk and chart range. Both previews use local sample data. Click **Save & monitor** to apply the options to all windows for this host. Changing these fields keeps your SSH connection and chart history.
 
 ![SSH Glass Settings in stock OxideTerm Linux beta.2 with the sample preview](evidence/settings-details.png)
 
 ![Actual-size preview with example data under Wine](evidence/preview-details.png) ![SSH readings with sample login records in a Win32 test window under Wine](evidence/live-details.png)
+
+### Top CPU and RAM processes
+
+Enable either tooltip per host. Both default to off and leave the main readings and charts visible. Try **Preview actual size** with sample data, then click **Save & monitor** and return to your SSH terminal for live data. Hover over the CPU or RAM row to see up to five processes. Clicks pass through to the terminal. Moving away hides the tooltip.
+
+![CPU ranking with sample data in the Windows preview under Wine](evidence/cpu-top.png) ![RAM ranking with sample data in the Windows preview under Wine](evidence/ram-top.png)
+
+The plugin waits about 0.2 seconds before querying the existing monitoring connection. Windows sharing a connection reuse the same results. Each ranking refreshes at the host’s poll interval, at most once every three seconds. Moving away stops new queries. The server sends only PIDs, short process names and percentages. The sampler does not read command-line arguments. Rankings require Linux `/proc`, `awk` and `getconf`. CPU also requires fractional `sleep`. Only processes visible to the SSH account can appear.
 
 ### Login details
 

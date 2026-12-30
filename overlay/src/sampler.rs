@@ -4,13 +4,37 @@ use std::process::{Child, Command, Stdio};
 struct Sampling {
     poll: PollInterval,
     fields: details::Fields,
+    top: processes::Options,
+}
+
+enum Update {
+    Configure(Sampling),
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Top(processes::Request),
+}
+
+#[cfg(windows)]
+pub struct Access {
+    pub options: processes::Options,
+    sender: std::sync::Weak<mpsc::Sender<Update>>,
+}
+
+#[cfg(windows)]
+impl Access {
+    pub fn request(&self, req: processes::Request) {
+        if self.options.enabled(req.metric)
+            && let Some(sender) = self.sender.upgrade()
+        {
+            let _ = sender.send(Update::Top(req));
+        }
+    }
 }
 
 pub struct Worker {
     child: Child,
     config: Value,
     sampling: Sampling,
-    changes: mpsc::Sender<Sampling>,
+    changes: Arc<mpsc::Sender<Update>>,
     last: Instant,
     heartbeats: mpsc::Receiver<()>,
 }
@@ -52,7 +76,7 @@ pub fn sync(shared: &Shared, workers: &mut HashMap<Key, Worker>, tree: &Value, c
         let fields = transport.as_object_mut().unwrap();
         fields.remove("mount");
         fields.remove("pollSeconds");
-        for (id, _) in details::OPTIONS {
+        for (id, _) in details::OPTIONS.into_iter().chain(processes::OPTIONS) {
             fields.remove(id);
         }
         configs.insert(
@@ -62,6 +86,7 @@ pub fn sync(shared: &Shared, workers: &mut HashMap<Key, Worker>, tree: &Value, c
                 Sampling {
                     poll: PollInterval::for_host(c),
                     fields: details::Fields::for_host(c),
+                    top: processes::Options::for_host(c),
                 },
             ),
         );
@@ -90,7 +115,7 @@ pub fn sync(shared: &Shared, workers: &mut HashMap<Key, Worker>, tree: &Value, c
             return false;
         }
         if *sampling != w.sampling {
-            if w.changes.send(*sampling).is_err() {
+            if w.changes.send(Update::Configure(*sampling)).is_err() {
                 return false;
             }
             w.sampling = *sampling;
@@ -110,7 +135,48 @@ pub fn sync(shared: &Shared, workers: &mut HashMap<Key, Worker>, tree: &Value, c
             workers.insert(key, w);
         }
     }
+    #[cfg(windows)]
+    {
+        let mut state = shared.lock().unwrap();
+        state.lookups.retain(|key, _| workers.contains_key(key));
+        for (key, worker) in workers.iter() {
+            state.lookups.insert(
+                key.clone(),
+                Access {
+                    options: worker.sampling.top,
+                    sender: Arc::downgrade(&worker.changes),
+                },
+            );
+        }
+    }
 }
+
+fn exchange(
+    input: &mut impl Write,
+    stream: &mut impl BufRead,
+    tick: &[u8],
+    lines: &mut Vec<String>,
+    buf: &mut Vec<u8>,
+) -> io::Result<()> {
+    input.write_all(tick)?;
+    lines.clear();
+    loop {
+        buf.clear();
+        if !matches!(stream.by_ref().take(4097).read_until(b'\n', buf)?, 1..=4096) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let text = String::from_utf8_lossy(buf);
+        let text = text.trim_end_matches(['\r', '\n']);
+        if text == "END" {
+            return Ok(());
+        }
+        if lines.len() >= 256 + details::MAX_LOGINS {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        lines.push(text.to_owned());
+    }
+}
+
 fn spawn(shared: Shared, key: Key, cfg: Value, sampling: Sampling) -> io::Result<Worker> {
     let mut child = ssh(&cfg)?
         .arg(include_str!("sample.sh").replace("\r\n", "\n"))
@@ -127,31 +193,21 @@ fn spawn(shared: Shared, key: Key, cfg: Value, sampling: Sampling) -> io::Result
         let mut first = true;
         let mut lines = Vec::new();
         let mut buf = Vec::new();
+        let mut cache = processes::Cache::default();
+        let mut pending: Option<processes::Request> = None;
         loop {
             // Send one fixed request on the dedicated monitoring connection.
             let sent = Instant::now();
-            if input.write_all(current.fields.tick()).is_err() {
+            if exchange(
+                &mut input,
+                &mut stream,
+                current.fields.tick(),
+                &mut lines,
+                &mut buf,
+            )
+            .is_err()
+            {
                 break;
-            }
-            lines.clear();
-            loop {
-                buf.clear();
-                if !matches!(
-                    stream.by_ref().take(4097).read_until(b'\n', &mut buf),
-                    Ok(1..=4096)
-                ) {
-                    return;
-                }
-                let text = String::from_utf8_lossy(&buf);
-                let text = text.trim_end_matches(['\r', '\n']);
-                if text == "END" {
-                    break;
-                }
-                // Allow the bounded per-login rows in addition to disk samples.
-                if lines.len() >= 256 + details::MAX_LOGINS {
-                    return;
-                }
-                lines.push(text.to_owned());
             }
             {
                 let mut s = shared.lock().unwrap();
@@ -174,12 +230,55 @@ fn spawn(shared: Shared, key: Key, cfg: Value, sampling: Sampling) -> io::Result
             } else {
                 sent + current.poll.period()
             };
+            // Defer an uncached query at most once, even on slow connections.
+            let mut just_polled = true;
             loop {
+                if let Some(req) = &pending {
+                    let metric = req.metric;
+                    let now = Instant::now();
+                    let cached = cache.get(metric, now);
+                    let margin = match metric {
+                        processes::Metric::Cpu => Duration::from_millis(400),
+                        processes::Metric::Ram => Duration::from_millis(100),
+                    };
+                    if req.reply.strong_count() == 0 || !current.top.enabled(metric) {
+                        pending = None;
+                    } else if cached.is_some()
+                        || just_polled
+                        || next.saturating_duration_since(now) > margin
+                    {
+                        let report = if let Some(cached) = cached {
+                            cached
+                        } else {
+                            if exchange(
+                                &mut input,
+                                &mut stream,
+                                metric.tick(),
+                                &mut lines,
+                                &mut buf,
+                            )
+                            .is_err()
+                            {
+                                return;
+                            }
+                            cache.store(metric, processes::parse(&lines), current.poll)
+                        };
+                        if let Some(reply) = req.reply.upgrade() {
+                            let _ = reply.set(report);
+                        }
+                        pending = None;
+                    }
+                }
+                just_polled = false;
                 match updates.recv_timeout(next.saturating_duration_since(Instant::now())) {
-                    Ok(new) => {
-                        current = new;
+                    Ok(Update::Top(req)) => pending = Some(req),
+                    Ok(Update::Configure(new)) => {
                         // Start the new cadence promptly without a burst.
-                        next = sent + Duration::from_secs(1);
+                        if current.poll != new.poll || current.fields != new.fields {
+                            next = sent + Duration::from_secs(1);
+                        }
+                        cache.configure(new.top);
+                        current = new;
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => break,
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -191,7 +290,7 @@ fn spawn(shared: Shared, key: Key, cfg: Value, sampling: Sampling) -> io::Result
         child,
         config: cfg,
         sampling,
-        changes,
+        changes: Arc::new(changes),
         last: Instant::now(),
         heartbeats: rx,
     })

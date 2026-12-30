@@ -93,6 +93,7 @@ unsafe extern "system" fn handler(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
 }
 struct Stamp {
     details: details::Details,
+    top: processes::Options,
     preview: Option<settings::Preview>,
     time: Instant,
     key: Key,
@@ -168,6 +169,7 @@ impl Stamp {
                 theme,
                 multiple: false,
                 details: preview.fields.example(),
+                top: preview.top,
                 preview: Some(preview.clone()),
             },
             samples,
@@ -333,8 +335,14 @@ fn snapshot(
         return None;
     }
     let (mount, disk) = series.disk();
+    let top = state
+        .lookups
+        .get(key)
+        .map(|access| access.options)
+        .unwrap_or_default();
     let changed = old.is_none_or(|stamp| {
         stamp.time != time
+            || stamp.top != top
             || stamp.key != *key
             || stamp.alpha != state.alpha
             || stamp.title != title
@@ -347,6 +355,7 @@ fn snapshot(
             Stamp {
                 preview: None,
                 details: series.details.clone(),
+                top,
                 time,
                 key: key.clone(),
                 title: title.to_owned(),
@@ -490,7 +499,7 @@ unsafe fn run_ui(shared: Shared) {
         }
         huds.retain(|o, _| keep.contains(o));
         menu.update(&huds, &shared, module);
-        hover.update(&huds, &menu, module, now);
+        hover.update(&huds, &menu, module, now, &shared);
         animating |= grip::dragging();
         wake = if huds.is_empty() {
             now + Duration::from_millis(200)

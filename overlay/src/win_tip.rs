@@ -2,6 +2,7 @@
 // add a hit target, or activate the tooltip.
 use super::*;
 use disk::Capacity;
+use processes::Metric;
 
 pub(super) struct Target<'a> {
     pub parent: HWND,
@@ -15,6 +16,7 @@ pub(super) struct Target<'a> {
 pub(super) enum Data {
     Disk(Capacity),
     Users(Arc<details::Logins>, usize),
+    Top(Metric, Option<processes::Rows>),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -47,7 +49,14 @@ unsafe fn target<'a>(
         let users = stamp.details.logins.is_some()
             && (10..WIDTH - 10).contains(&x)
             && (-DETAIL_STEP / 2..DETAIL_STEP / 2).contains(&(y - center));
-        if !disk && !users {
+        let metric = if (10..WIDTH - 10).contains(&x) {
+            [Metric::Cpu, Metric::Ram]
+                .into_iter()
+                .find(|m| stamp.top.enabled(*m) && m.hit(y))
+        } else {
+            None
+        };
+        if !disk && !users && metric.is_none() {
             continue;
         }
         // The transparent HUD normally resolves to the terminal underneath it.
@@ -56,7 +65,9 @@ unsafe fn target<'a>(
         if hit != hud.h && hit != owner && IsChild(owner, hit) == 0 {
             continue;
         }
-        let (path, data) = if users {
+        let (path, data) = if let Some(metric) = metric {
+            (None, Data::Top(metric, None))
+        } else if users {
             (None, Data::Users(stamp.details.logins.clone()?, 0))
         } else {
             (
@@ -88,6 +99,8 @@ struct Focus {
     parent: HWND,
     key: Key,
     path: Option<String>,
+    metric: Option<Metric>,
+    watch: processes::Watch,
     since: Instant,
     card: Option<Card>,
 }
@@ -99,19 +112,30 @@ impl Hover {
         menu: &disk_menu::Menu,
         module: HINSTANCE,
         now: Instant,
+        shared: &Shared,
     ) {
         let Some(mut t) = target(huds, menu) else {
             self.0 = None;
             return;
         };
+        let metric = match t.view.data {
+            Data::Top(metric, _) => Some(metric),
+            _ => None,
+        };
         let focus = self.0.get_or_insert_with(|| Focus {
             parent: t.parent,
             key: t.key.clone(),
             path: t.path.map(str::to_owned),
+            metric,
+            watch: processes::Watch::default(),
             since: now,
             card: None,
         });
-        if focus.parent != t.parent || focus.key != *t.key || focus.path.as_deref() != t.path {
+        if focus.parent != t.parent
+            || focus.key != *t.key
+            || focus.path.as_deref() != t.path
+            || focus.metric != metric
+        {
             self.0 = None;
             return;
         }
@@ -121,6 +145,17 @@ impl Hover {
         }
         if let Data::Users(logins, page) = &mut t.view.data {
             *page = logins.page(elapsed.as_secs());
+        }
+        if let Data::Top(metric, rows) = &mut t.view.data {
+            *rows = if t.key.node.is_empty() {
+                Some(focus.watch.example(*metric, now))
+            } else {
+                focus.watch.read(*metric, now, |req| {
+                    if let Some(access) = shared.lock().unwrap().lookups.get(t.key) {
+                        access.request(req);
+                    }
+                })
+            };
         }
         if let Some(card) = &mut focus.card {
             if card.view != t.view && !card.paint(&t) {
@@ -154,6 +189,7 @@ impl Drop for Card {
 enum Line {
     Title(String),
     Pair(&'static str, String),
+    Process(String, String, String, u32),
     Divider,
 }
 
@@ -161,7 +197,7 @@ impl Line {
     fn height(&self) -> i32 {
         match self {
             Self::Title(_) => 19,
-            Self::Pair(..) => 21,
+            Self::Pair(..) | Self::Process(..) => 21,
             Self::Divider => 11,
         }
     }
@@ -173,6 +209,34 @@ impl Target<'_> {
     unsafe fn layout(&self) -> Vec<Line> {
         let mut lines = Vec::new();
         match &self.view.data {
+            Data::Top(metric, rows) => {
+                let label = match metric {
+                    Metric::Cpu => "CPU",
+                    Metric::Ram => "RAM",
+                };
+                let theme = self.view.theme;
+                lines.push(Line::Process(
+                    "PID".into(),
+                    "Process".into(),
+                    format!("Top 5 · {label}"),
+                    theme.muted,
+                ));
+                lines.push(Line::Divider);
+                match rows {
+                    None => lines.push(Line::Title("Measuring…".into())),
+                    Some(rows) if rows.is_empty() => lines.push(Line::Title("Unavailable".into())),
+                    Some(rows) => {
+                        for entry in rows.iter() {
+                            lines.push(Line::Process(
+                                entry.pid.to_string(),
+                                entry.name.clone(),
+                                entry.usage.clone(),
+                                theme.metrics[*metric as usize],
+                            ));
+                        }
+                    }
+                }
+            }
             Data::Disk(capacity) => {
                 for part in self.layer.wrap(self.path.unwrap_or_default(), WIDTH - 28) {
                     lines.push(Line::Title(part.into()));
@@ -234,6 +298,7 @@ impl Card {
         let title = match t.view.data {
             Data::Disk(_) => w!("SSH Glass disk details"),
             Data::Users(..) => w!("SSH Glass login details"),
+            Data::Top(..) => w!("SSH Glass top processes"),
         };
         let h = CreateWindowExW(
             PASSIVE,
@@ -289,6 +354,25 @@ impl Card {
             for line in lines {
                 let y = top + line.height() / 2;
                 match line {
+                    Line::Process(pid, name, value, color) => {
+                        text(dc, 12, 74, y, view.theme.muted, pid, DT_LEFT);
+                        let header = pid == "PID";
+                        let split = if header { 174 } else { 207 };
+                        text(
+                            dc,
+                            77,
+                            split - 3,
+                            y,
+                            if header {
+                                view.theme.muted
+                            } else {
+                                view.theme.text
+                            },
+                            name,
+                            DT_LEFT,
+                        );
+                        text(dc, split, WIDTH - 12, y, *color, value, DT_RIGHT);
+                    }
                     Line::Title(value) => {
                         text(dc, 14, WIDTH - 14, y, view.theme.accent, value, DT_LEFT)
                     }
