@@ -1,13 +1,14 @@
-**SSH Glass Monitor 0.2.14** for Windows x64 and OxideTerm 2.7.0-beta.2 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.14/README.zh-TW.md)
+**SSH Glass Monitor 0.2.15** for Windows x64 and OxideTerm 2.7.0-beta.2 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.15/README.zh-TW.md)
 
-Hover over CPU or RAM to see the five busiest processes by CPU usage or resident memory. Each tooltip shows the PID, short process name and percentage. Clicks still reach the terminal.
+**Connect and monitor automatically.** Open a uniquely named Linux SSH terminal and keep it visible. The card appears after a few seconds. You can stay in the terminal on first use.
 
-![CPU preview with sample data under Wine](https://raw.githubusercontent.com/jonas7414/SSH-Glass-Monitor/v0.2.14/overlay/evidence/cpu-top.png) ![RAM preview with sample data under Wine](https://raw.githubusercontent.com/jonas7414/SSH-Glass-Monitor/v0.2.14/overlay/evidence/ram-top.png)
+- New hosts start with 3-second sampling, a one-minute chart, the root disk `/` and the five optional features off. Global opacity starts at 65%. Your saved profiles and opacity carry over.
+- SSH Glass uses a separate Windows OpenSSH connection. It requires a verified host key and non-interactive key or agent access. After an unsuccessful first automatic login, fix OpenSSH access and reconnect or click **Save & monitor**.
+- **Stop** under **Overlay** or **Saved hosts** removes the monitoring profile and remembers the stopped name across reconnects. **Save & monitor** resumes monitoring. Earlier versions did not record stops, so previously removed profiles will start with defaults.
+- Automatic monitoring creates no saved profile until you change the disk on the card or explicitly save settings.
 
-- Choose a host in **SSH Glass → Settings → System details**. Enable **CPU Top 5 on hover**, **RAM Top 5 on hover** or both. Try **Preview actual size** with sample data, then click **Save & monitor**. Both options default to off. Existing chart and monitoring settings carry over.
-- The plugin waits for a 0.2-second hover before querying the existing monitoring connection. Windows on the same connection share a cache. Each ranking refreshes at the host’s poll interval with a minimum of three seconds. Moving away stops new requests. Command-line arguments are never read.
-- CPU usage is measured over about 0.25 seconds, with 100% per logical core. RAM usage is each process’s share of total memory by RSS. The remote host needs Linux `/proc`, `awk`, `getconf` and fractional `sleep` for CPU sampling.
+![Default settings and the Stop button in stock OxideTerm Linux beta.2](https://raw.githubusercontent.com/jonas7414/SSH-Glass-Monitor/v0.2.15/overlay/evidence/settings-auto.png)
 
 **Upgrade** by disabling the plugin, extracting the Windows ZIP into the existing `io.github.oxide-hud` folder under **Plugin Manager → Installed → Open Directory**, refreshing and enabling the plugin. Beta.2 ZIP import can stall.
 
-Tests used stock Linux beta.2 with a bridge to the Windows plugin under Wine, local SSH endpoints and a controlled workload. Tests covered the two switches independently, click-through, shared results and chart sampling during a hover. Native Windows end-to-end testing with OxideTerm remains pending.
+Tests used stock Linux beta.2 with a bridge to the Windows plugin under Wine and local SSH endpoints. Native Windows end-to-end testing with OxideTerm remains pending.

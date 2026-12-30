@@ -4,22 +4,30 @@
 
 用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、取樣間隔、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-[下載 Windows x64 v0.2.14](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.14/SSH-Glass-0.2.14-Windows-x64.zip)
+[下載 Windows x64 v0.2.15](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.15/SSH-Glass-0.2.15-Windows-x64.zip)
 
 ## 安裝到 OxideTerm 2.7.0-beta.2
 
 1. 確認 Windows OpenSSH Client 能透過金鑰或 SSH Agent 直接登入 Linux，並已在 OpenSSH 的 known_hosts 驗證主機金鑰。插件無法沿用 OxideTerm 儲存的密碼與信任紀錄。
 2. 先停用舊版。在 **Plugin Manager → Installed → Open Directory** 建立 `io.github.oxide-hud` 資料夾，將 Windows ZIP 解壓到裡面，確認第一層就有 `plugin.json`。按 **Refresh**，確認權限並啟用 **SSH Glass Monitor**。
-3. 連線到 Linux SSH 主機。請使用唯一的連線名稱。首次啟用會自動開啟 **SSH Glass Settings**，之後可從側欄 **SSH Glass → Settings** 進入。beta.2 的一般插件詳情頁無法嵌入動態選單，因此使用插件分頁。
-4. 選 **SSH host**，再設定 **SSH poll interval**（預設 3 秒）。自動選擇 SSH 金鑰，僅需視情況指定自訂 known_hosts 路徑。按 **Load disks**，選 **Disk**，調整所有主機共用的 **Opacity**（10% 到 100%）。按 **Save & monitor** 後切回終端。每台主機可各自設定，按 **Stop** 可移除該筆設定。
+3. 在 OxideTerm 連上名稱唯一的 Linux SSH 主機，保持終端分頁可見。幾秒後右上角會自動顯示監控卡片，首次啟用也不會跳轉到設定頁。
+4. 想調整時，從側欄開啟 **SSH Glass → Settings**，選擇 **SSH host**。可按 **Load disks** 選磁碟，或調整取樣間隔、不透明度和選用資訊，再按 **Save & monitor**。
 
-**beta.2 匯入限制** — 原版 Linux 測試兩次都能預覽 ZIP，但按 Install 後會停在安裝中，請使用上面的解壓方式。從 0.1.0 升級請重新選主機，新版不讀取舊的 hud.json。
+**新連線預設值**　每 3 秒取樣，曲線顯示最近 1 分鐘，磁碟選擇根目錄 `/`，五項選用資訊預設關閉。不透明度沿用所有主機的共用設定，初始值為 65%。只有儲存設定或從卡片切換磁碟才會新增主機紀錄。
+
+**升級提醒**　原有設定會保留。舊版按 **Stop** 只會刪除設定，因此曾停止的主機也會視為新主機。從這版起，按 **Stop** 會記住該連線名稱，直到再次按 **Save & monitor**。若同名設定的主機、連接埠或帳號有變，請先確認新資料再儲存。
+
+**沒有出現卡片時**　確認 Windows OpenSSH 可直接登入，且已核對主機指紋。若新主機首次自動登入失敗，插件會暫停嘗試。排除問題後重新連線或按 **Save & monitor** 即可重試。
+
+**beta.2 匯入限制** — 原版 Linux 測試兩次都能預覽 ZIP，但按 Install 後會停在安裝中，請使用上面的解壓方式。新版不讀取 0.1.0 的 hud.json。
 
 ## 設定頁
 
+![新連線的預設值與停止監控按鈕，原版 OxideTerm Linux beta.2](evidence/settings-auto.png)
+
 在 **Connection** 選擇主機，從 [**SSH poll interval** 下拉選單](evidence/settings-poll.png) 選擇 **1、2、3、5、10、15、30 或 60 秒**，再按 **Save & monitor**。每台主機各自保存間隔，未設定的主機沿用 3 秒。只改間隔時會沿用現有監控連線，圖表歷史也會保留。
 
-**Connection** 和 **Overlay** 在窄視窗會自動排成單欄。**Saved hosts** 每頁顯示 8 台主機。滑鼠移到縮短的名稱或路徑可查看全文。**Connected** 表示 OxideTerm 中有相符的 SSH 工作階段。按 **Stop** 只會移除該主機的監控設定，原有 SSH 連線會保留。
+**Connection** 和 **Overlay** 在窄視窗會自動排成單欄。**Saved hosts** 每頁顯示 8 台主機。滑鼠移到縮短的名稱或路徑可查看全文。**Connected** 表示 OxideTerm 中有相符的 SSH 工作階段。自動監控的主機可在 **Overlay** 按 **Stop**，已儲存的主機則在 **Saved hosts** 按 **Stop**。這會移除該主機的監控設定，原有 SSH 終端會保持連線。
 
 ### 系統資訊與樣式預覽
 
@@ -103,7 +111,7 @@ _第二張圖已累積約 8 分鐘的資料。剛開始監控時，曲線會從�
 
 **分割窗格**時，同一個視窗內的同主機窗格共用一張監控卡片。上下或左右分割、切換焦點、關閉任一窗格，都會保留原本的曲線與監控連線。OxideTerm 會自動加上窗格數量，例如 `125 (2)`，不必手動更名。若把不同主機合併在同一分頁，插件無法可靠辨識焦點所在的主機，建議改用不同分頁或獨立視窗。
 
-切到其他分頁時，浮窗會隱藏，已開始監控的 SSH 工作階段會繼續取樣。切回原分頁時，浮窗會自動恢復。斷線或按 **Stop** 就會停止監控。只有符合設定的分頁在畫面上時，插件才會發起或重試連線。
+切到其他分頁時，浮窗會隱藏，已開始監控的 SSH 工作階段會繼續取樣。切回原分頁時，浮窗會自動恢復。斷線或按 **Stop** 就會停止監控。只有對應的終端分頁在畫面上時，插件才會發起或重試連線。
 
 ## 移動浮窗
 
@@ -119,13 +127,13 @@ OxideTerm beta.2 會隱藏已存的金鑰路徑，因此無法使用只存在 Ox
 
 ## 運作方式
 
-Rust 原生插件透過 `sessions.read` 比對工作階段、`ui.write` 建立設定頁，並用 `plugin.settings.write` 保存設定。讀取磁碟會短暫連線。插件會為畫面上已設定的終端另開一條 SSH 連線，按各主機設定的間隔取樣。請維持分頁標題與連線名稱一致。可以關閉 Monitor 面板。
+Rust 原生插件透過 `sessions.read` 比對工作階段、`ui.write` 建立設定頁，並用 `plugin.settings.write` 保存設定。讀取磁碟會短暫連線。插件會為符合條件的可見 SSH 節點另開一條監控連線，按各主機設定的間隔取樣。請維持分頁標題與連線名稱一致。可以關閉 Monitor 面板。
 
 在原版 Linux beta.2 實際開啟、拉出和合併分頁。測試程式將插件通訊轉送到 Wine 下的 Windows 執行檔，並依實際視窗數量建立 Win32 測試視窗。全程只有一條 OpenSSH 監控連線讀取 Linux 數據。測試程式不隨插件安裝。原生 Windows 端到端測試尚未完成。
 
 ## 行為與限制
 
-- 每個符合設定的可見 SSH Session 透過 Windows OpenSSH 建立額外連線，執行 src/sample.sh 的固定命令，按設定的間隔讀取 `/proc` 與 `df`。沒有讀取 OxideTerm 密碼、共用其 SSH 傳輸或向終端輸入指令。只比對上述 OpenSSH 金鑰設定，不支援 ProxyJump、互動密碼、需互動輸入的 MFA 或非 Linux 遠端。額外連線會留下登入紀錄。僅在允許額外連線的主機上使用。
+- 每個符合條件的可見 SSH 節點 透過 Windows OpenSSH 建立額外連線，執行 src/sample.sh 的固定命令，按設定的間隔讀取 `/proc` 與 `df`。沒有讀取 OxideTerm 密碼、共用其 SSH 傳輸或向終端輸入指令。只比對上述 OpenSSH 金鑰設定，不支援 ProxyJump、互動密碼、需互動輸入的 MFA 或非 Linux 遠端。額外連線會留下登入紀錄。僅在允許額外連線的主機上使用。
 - 主程式沒有提供 HWND 與分頁的直接對照。插件會比對父程序、視窗標題、SSH 節點名稱與設定的端點，並核對所有視窗的可見窗格總數與該節點的終端 ID 數量。節點名稱衝突、終端 ID 數量不足、隱私遮罩或分頁更名時可能隱藏卡片。請勿把其他分頁改成相同名稱。用 SSH 節點與連線 ID 分開存放歷史資料。長時間無資料會隱藏。
 - 右上角浮窗預設為 282 × 150 實體像素，開啟全部資訊後增高至 282 × 230。背景透明可調，把手和磁碟箭頭以外的區域可穿透點擊，不占用終端版面。磁碟顯示根目錄或 df 列出的 /dev 掛載點。網路速率加總非 lo 介面，虛擬網卡可能重複計算。Windows 高 DPI、多螢幕和原生 Windows 主程式整合尚未實測。
 - beta.2 的 hostTools.runExtension 在 Linux 測試中兩次逾時，這一版沒有請求 host_tools.custom.execute。Windows 版本使用系統 OpenSSH，請留意本機程序的作業系統權限。

@@ -1,6 +1,7 @@
 use super::*;
 use std::collections::BTreeMap;
 const PAGE_SIZE: usize = 8;
+const MAX_SAVED: usize = 100;
 const TAB: &str = "glass-settings";
 pub const TITLE: &str = "SSH Glass Settings";
 const PANEL: &str = "glass-panel";
@@ -109,7 +110,7 @@ impl Settings {
             PANEL,
             json!({"kind":"form","title":"SSH Glass","sections":[{"id":"glass","controls":[
                {"kind":"row","children":[{"kind":"button","id":"open","label":"Settings","icon":"settings","variant":"outline","size":"small"}]},
-               {"kind":"markdown","text":"Drag the six-dot handle to move the overlay. Right-click it to reset."}
+               {"kind":"markdown","text":"Monitoring starts automatically on visible SSH terminals. Drag the six-dot handle to move the overlay. Right-click it to reset."}
             ]}]}),
         )?;
         self.render()?;
@@ -150,30 +151,30 @@ impl Settings {
     }
     pub fn response(&mut self, id: &str, r: &Value) -> io::Result<()> {
         if id == "load-glass" && !self.ready {
-            if r["status"] != "ok" || !(r["value"].is_null() || r["value"]["hosts"].is_object()) {
+            let value = &r["value"];
+            if r["status"] != "ok"
+                || !(value.is_null()
+                    || (value["hosts"].is_object()
+                        && value.get("stopped").is_none_or(Value::is_object)))
+            {
                 self.notice =
                     "Cannot read settings. Check permissions and reload the plugin.".into();
-                self.render()?;
-                return open();
+                return self.render();
             }
-            let first = r["value"].is_null();
-            self.saved = if first {
+            self.saved = if value.is_null() {
                 json!({"hosts":{},"opacity":65})
             } else {
-                r["value"].clone()
+                value.clone()
             };
             self.opacity = self.saved["opacity"].as_u64().unwrap_or(65);
             self.ready = true;
             self.select(self.selected.clone());
             self.render()?;
-            if first {
-                open()?;
-            }
         } else if id == format!("verify-{}", self.verify) && self.pending.is_some() {
             if r["status"] == "ok" && self.pending.as_ref() == Some(&r["value"]) {
                 let saved = self.pending.take().unwrap();
-                self.notice = if saved["hosts"].as_object().map_or(0, |m| m.len())
-                    < self.saved["hosts"].as_object().map_or(0, |m| m.len())
+                self.notice = if saved["stopped"].as_object().map_or(0, |m| m.len())
+                    > self.saved["stopped"].as_object().map_or(0, |m| m.len())
                 {
                     "Monitoring stopped."
                 } else {
@@ -198,13 +199,10 @@ impl Settings {
             .flatten()
             .filter_map(|node| {
                 let name = node["label"].as_str()?;
-                if !valid.contains_key(name) || !sampler::matches(node, node) {
+                if !valid.contains_key(name) {
                     return None;
                 }
-                Some((
-                    name.to_owned(),
-                    json!({"host":node["host"],"username":node["username"],"port":node["port"]}),
-                ))
+                Some((name.to_owned(), sampler::endpoint(node)?))
             })
             .take(128)
             .collect();
@@ -275,6 +273,20 @@ impl Settings {
         }
         let mut cfg = self.saved.clone();
         for (name, path) in changes {
+            // A first explicit disk selection promotes an automatic session
+            // to a saved profile. Never persist the settings editor's draft.
+            if cfg["hosts"].get(&name).is_none() {
+                let Some(endpoint) = self.hosts.get(&name) else {
+                    continue;
+                };
+                if Self::full(&cfg, &name) {
+                    self.notice =
+                        "Saved host limit reached. Stop a saved profile to save another disk."
+                            .into();
+                    continue;
+                }
+                cfg["hosts"][&name] = endpoint.clone();
+            }
             cfg["hosts"][&name]["mount"] = json!(path);
             if self.selected == name && sampler::matches(&self.draft, &cfg["hosts"][&name]) {
                 self.draft["mount"] = json!(path);
@@ -283,8 +295,26 @@ impl Settings {
                 }
             }
         }
-        self.save(cfg)?;
+        if cfg != self.saved {
+            self.save(cfg)?;
+        }
         self.render()
+    }
+    fn full(cfg: &Value, name: &str) -> bool {
+        cfg["hosts"]
+            .as_object()
+            .is_some_and(|m| m.len() >= MAX_SAVED && !m.contains_key(name))
+    }
+    fn automatic(&self) -> bool {
+        self.hosts.contains_key(&self.selected)
+            && self.saved["hosts"].get(&self.selected).is_none()
+            && self.saved["stopped"].get(&self.selected).is_none()
+    }
+    fn stop(&mut self, name: &str) -> io::Result<()> {
+        let mut cfg = self.saved.clone();
+        cfg["hosts"].as_object_mut().unwrap().remove(name);
+        cfg["stopped"][name] = json!(true);
+        self.save(cfg)
     }
     fn editor(&self) -> Value {
         let hosts = self.hosts.keys().map(|n| option(n)).collect::<Vec<_>>();
@@ -329,17 +359,24 @@ impl Settings {
                 ]}
             ]
         });
+        let mut actions = vec![
+            json!({"kind":"button","id":"scan","label":"Load disks","variant":"outline",
+                "icon":"refresh-cw","size":"small","disabled":busy,"loading":self.scan.is_some()}),
+            json!({"kind":"button","id":"save","label":"Save & monitor","size":"small","disabled":busy}),
+        ];
+        if self.automatic() {
+            actions.push(json!({
+                "kind":"button","id":"stopAuto","value":self.selected,"label":"Stop",
+                "variant":"outline","size":"small","icon":"square","disabled":busy
+            }));
+        }
         let overlay = json!({
             "kind":"card","label":"Overlay","gap":"normal","children":[
                 {"kind":"select","id":"disk","label":"Disk","value":self.draft["mount"],
                     "options":disks,"disabled":busy},
                 {"kind":"select","id":"opacity","label":"Opacity · all hosts",
                     "value":self.opacity.to_string(),"options":opacity},
-                {"kind":"row","children":[
-                    {"kind":"button","id":"scan","label":"Load disks","variant":"outline",
-                        "icon":"refresh-cw","size":"small","disabled":busy,"loading":self.scan.is_some()},
-                    {"kind":"button","id":"save","label":"Save & monitor","size":"small","disabled":busy}
-                ]}
+                {"kind":"row","children":actions}
             ]
         });
         json!({"kind":"columns","gap":"spacious","children":[connection,overlay]})
@@ -424,8 +461,21 @@ impl Settings {
         if let Some(saved) = self.saved_profiles() {
             controls.push(saved);
         }
+        let description = if self.saved["stopped"].get(&self.selected).is_some() {
+            "Monitoring stopped for this host. Choose Save & monitor to resume."
+        } else if self.automatic() {
+            "Automatic monitoring uses OpenSSH with a verified host key."
+        } else if self
+            .hosts
+            .get(&self.selected)
+            .is_some_and(|host| !sampler::matches(host, &self.saved["hosts"][&self.selected]))
+        {
+            "Connection details changed. Verify the host, port and username before saving."
+        } else {
+            "Verify the host key in OpenSSH before monitoring. SSH Glass uses a separate connection."
+        };
         let schema = json!({"kind":"form","componentVersion":1,"title":TITLE,
-            "description":"Verify the host key in OpenSSH before monitoring. SSH Glass uses a separate connection.",
+            "description":description,
             "sections":[{"id":"profiles","controls":controls}]});
         if self.last != schema {
             register("tab", TAB, schema.clone())?;
@@ -515,16 +565,15 @@ impl Settings {
             ("click", "save")
                 if self.draft.is_object() && !self.selected.is_empty() && self.scan.is_none() =>
             {
-                if self.saved["hosts"][&self.selected].is_null()
-                    && self.saved["hosts"]
-                        .as_object()
-                        .is_some_and(|map| map.len() >= 100)
-                {
+                if Self::full(&self.saved, &self.selected) {
                     self.notice =
                         "Stop monitoring another profile before adding more than 100.".into();
                     return self.render();
                 }
                 let mut cfg = self.saved.clone();
+                if let Some(stopped) = cfg.get_mut("stopped").and_then(Value::as_object_mut) {
+                    stopped.remove(&self.selected);
+                }
                 cfg["hosts"][&self.selected] = self.draft.clone();
                 cfg["opacity"] = json!(self.opacity);
                 self.actual_size = false;
@@ -532,15 +581,18 @@ impl Settings {
             }
             ("click", "prev") => self.page = self.page.saturating_sub(1),
             ("click", "next") => self.page += 1,
+            ("click", "stopAuto")
+                if self.automatic() && value == self.selected && self.scan.is_none() =>
+            {
+                self.stop(value)?;
+            }
             ("click", remove) if remove.starts_with("remove-") => {
-                let mut cfg = self.saved.clone();
                 if let Some(index) = remove[7..].parse::<usize>().ok()
-                    && let Some(map) = cfg["hosts"].as_object_mut()
+                    && let Some(map) = self.saved["hosts"].as_object()
                     // A stale click must not remove a different host after a list change.
                     && map.keys().nth(index).is_some_and(|name| name == value)
                 {
-                    map.remove(value);
-                    self.save(cfg)?;
+                    self.stop(value)?;
                 }
             }
             _ => return Ok(()),
@@ -794,6 +846,80 @@ mod tests {
         s.sync_disks(&shared).unwrap();
         assert_eq!(s.saved, written);
         assert!(s.pending.is_none());
+    }
+
+    #[test]
+    fn stop_persists_for_both_automatic_and_saved_profiles_until_resumed() {
+        let node = json!({"label":"lab","id":"n","connectionId":"c","connectionState":"active",
+            "host":"localhost","port":22,"username":"dev","terminalIds":["1"]});
+        let tree = json!([node]);
+        let load = |saved: Value| {
+            let mut s = Settings::default();
+            s.response("load-glass", &json!({"status":"ok","value":saved}))
+                .unwrap();
+            s.refresh(&tree).unwrap();
+            s
+        };
+        let click = |s: &mut Settings, id: &str, value: &str| {
+            s.event(
+                &json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,
+                "type":"click","controlId":id,"value":value}}),
+            )
+            .unwrap();
+        };
+        let mut s = load(Value::Null);
+        assert!(s.automatic() && s.pending.is_none());
+        assert_eq!(s.draft["mount"], "/");
+        assert_eq!(s.opacity, 65);
+        assert_eq!(
+            s.editor()["children"][1]["children"][2]["children"][2]["id"],
+            "stopAuto"
+        );
+        click(&mut s, "stopAuto", "other");
+        assert!(s.pending.is_none());
+        click(&mut s, "stopAuto", "lab");
+        let mut stopped = load(s.pending.unwrap());
+        assert_eq!(stopped.saved["stopped"]["lab"], true);
+        assert!(!stopped.automatic());
+        click(&mut stopped, "save", "");
+        let mut resumed = load(stopped.pending.unwrap());
+        assert!(resumed.saved["stopped"].get("lab").is_none());
+        assert_eq!(resumed.saved["hosts"]["lab"]["host"], "localhost");
+        click(&mut resumed, "remove-0", "lab");
+        let stopped = load(resumed.pending.unwrap());
+        assert_eq!(stopped.saved["stopped"]["lab"], true);
+        assert!(stopped.saved["hosts"].get("lab").is_none());
+        assert!(!stopped.automatic());
+    }
+
+    #[test]
+    fn automatic_disk_choice_persists_only_the_endpoint_and_mount() {
+        let tree = json!([{"label":"lab","id":"n","connectionId":"c","connectionState":"active",
+            "host":"localhost","port":2222,"username":"dev","terminalIds":["1"]}]);
+        let mut s = Settings::default();
+        s.response("load-glass", &json!({"status":"ok","value":null}))
+            .unwrap();
+        s.refresh(&tree).unwrap();
+        change(&mut s, "pollSeconds", "60");
+        let shared = Shared::default();
+        sampler::sync(&shared, &mut sampler::Workers::default(), &tree, &s.saved);
+        s.sync_disks(&shared).unwrap();
+        assert!(s.pending.is_none());
+        {
+            let mut state = shared.lock().unwrap();
+            let series = state.stats.values_mut().next().unwrap();
+            assert_eq!(series.mount, "/");
+            series.disks.insert("/".into(), Disk::percent(20));
+            series.disks.insert("/data".into(), Disk::percent(60));
+            series.choose("/data".into());
+        }
+        s.sync_disks(&shared).unwrap();
+        assert_eq!(
+            s.pending.unwrap()["hosts"]["lab"],
+            json!({"host":"localhost","port":2222,"username":"dev","mount":"/data"})
+        );
+        assert_eq!(s.draft["mount"], "/data");
+        assert_eq!(s.draft["pollSeconds"], 60);
     }
 
     #[test]

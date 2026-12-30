@@ -255,7 +255,7 @@ fn run() -> io::Result<()> {
     let mut ui = settings::Settings::default();
     let mut next = Instant::now();
     let mut seq = 0u64;
-    let mut workers = HashMap::new();
+    let mut workers = sampler::Workers::default();
     let mut theme_seq = 0u64;
     let mut theme_id = String::new();
     let mut tree_id = String::new();

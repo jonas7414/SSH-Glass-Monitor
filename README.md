@@ -4,7 +4,7 @@
 
 Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, poll interval, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.14 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.14/SSH-Glass-0.2.14-Windows-x64.zip) · [Checksums](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.14) · [Details and testing](overlay/README.md)
+[Download v0.2.15 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.15/SSH-Glass-0.2.15-Windows-x64.zip) · [Checksums](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.15) · [Details and testing](overlay/README.md)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="overlay/evidence/ssh-glass-capacity-dark.png">
@@ -19,16 +19,24 @@ _SSH Glass Monitor 0.2.8 for Windows, shown with a sample host and simulated rea
 
 1. Install Windows OpenSSH Client. You need direct, non-interactive key or agent access and a verified host key in OpenSSH’s known_hosts. OxideTerm’s stored passwords and trust decisions are separate.
 2. Disable any previous version. In **Plugin Manager → Installed → Open Directory**, create `io.github.oxide-hud` and extract the Windows ZIP into it. Check that `plugin.json` sits directly in this folder. Use **Refresh** and enable **SSH Glass Monitor**. Review the native process permissions before enabling.
-3. Connect to a Linux SSH profile with a unique name. **SSH Glass Settings** opens on first activation. Reopen it from **SSH Glass → Settings** in the sidebar. This is a plugin tab. Beta.2 does not expose dynamic controls on the generic plugin details page.
-4. Select **SSH host** and choose an **SSH poll interval** (default 3 seconds). SSH key selection is automatic. Only a custom known_hosts path is optional. Click **Load disks**, select **Disk** and set **Opacity** (10–100%, shared by all hosts). Click **Save & monitor**, then switch back to the terminal. Repeat for each host. Use **Stop** to remove a saved profile.
+3. Connect to a Linux SSH host with a unique profile name and keep the terminal visible. The card appears at the top right after a few seconds. The plugin leaves your terminal in focus on first use.
+4. To customize the card, open **SSH Glass → Settings** in the sidebar and select **SSH host**. Use **Load disks** to choose a mount, adjust the interval, opacity or optional details, then click **Save & monitor**.
 
-**Beta.2 import issue** — Import Package recognized the ZIP preview but stalled on Install in both Linux tests. Use the directory method above. Upgrading from 0.1.0 requires selecting your hosts again. The plugin ignores the old hud.json.
+**New connections** use a 3-second poll interval, a one-minute chart and the root disk `/`. The five optional features start off. Opacity follows the global setting, initially 65%. A host record is created only when you save settings or change the disk on the card.
+
+**Upgrading** keeps saved profiles. Older versions removed the profile on **Stop**, so previously stopped hosts will start as new hosts. This version remembers stopped profile names until you click **Save & monitor**. If the host, port or username of a saved profile changes, verify the new details and save again.
+
+**If the card is missing**, verify non-interactive Windows OpenSSH access and the server fingerprint. After a failed first automatic login the plugin waits for a fresh connection or **Save & monitor** before trying again.
+
+**Beta.2 import issue** — Import Package recognized the ZIP preview but stalled on Install in both Linux tests. Use the directory method above. The plugin ignores hud.json from 0.1.0.
 
 ## Settings
 
+![Default settings and Stop for a new connection in stock OxideTerm Linux beta.2](overlay/evidence/settings-auto.png)
+
 In **Connection**, select a host, choose **1, 2, 3, 5, 10, 15, 30 or 60 seconds** from the [**SSH poll interval** menu](overlay/evidence/settings-poll.png) and click **Save & monitor**. Each host keeps its own interval. Profiles without a saved interval use 3 seconds. Changing only the interval keeps the monitoring connection and chart history intact.
 
-**Connection** and **Overlay** stack in narrow windows. **Saved hosts** lists eight profiles per page. Hover over a shortened name or path to see the full text. **Connected** means OxideTerm has a matching SSH session. **Stop** removes only that monitoring profile and leaves the SSH session open.
+**Connection** and **Overlay** stack in narrow windows. **Saved hosts** lists eight profiles per page. Hover over a shortened name or path to see the full text. **Connected** means OxideTerm has a matching SSH session. Use **Stop** in **Overlay** for an automatic host or in **Saved hosts** for a saved profile. This removes the saved monitoring settings for that name and leaves your SSH terminal connected.
 
 ### System details and preview
 
@@ -126,6 +134,6 @@ OxideTerm beta.2 hides its saved key paths. A key available only in OxideTerm ca
 
 ## How it works
 
-The native Rust plugin requests `sessions.read`, `ui.write` and `plugin.settings.write` for session matching, controls and persistent plugin storage. Loading disks starts a short OpenSSH connection. Each configured visible session starts a separate SSH connection that runs a fixed script at the selected interval. Keep the tab title identical to the profile name. The Monitor panel may stay closed.
+The native Rust plugin requests `sessions.read`, `ui.write` and `plugin.settings.write` for session matching, controls and persistent plugin storage. Loading disks starts a short OpenSSH connection. Each eligible visible SSH node starts a separate monitoring connection that runs a fixed script at the selected interval. Keep the tab title identical to the profile name. The Monitor panel may stay closed.
 
 We opened, detached and docked two terminals on stock Linux beta.2. A test bridge forwarded the plugin protocol to the Windows executable under Wine and mirrored the window count in a Win32 test host. One OpenSSH sampler read Linux metrics throughout. The test bridge is separate from the plugin. Native Windows end-to-end verification is pending.

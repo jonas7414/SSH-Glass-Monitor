@@ -30,7 +30,15 @@ impl Access {
     }
 }
 
-pub struct Worker {
+#[derive(Default)]
+pub struct Workers {
+    live: HashMap<Key, Worker>,
+    // An unconfigured host with no usable OpenSSH key must not be retried
+    // on every tree refresh. A new connection or explicit save can try again.
+    unconfirmed: HashSet<Key>,
+}
+
+struct Worker {
     child: Child,
     config: Value,
     sampling: Sampling,
@@ -57,39 +65,58 @@ pub(super) fn matches(node: &Value, cfg: &Value) -> bool {
         .is_some_and(|n| (1..=65535).contains(&n))
         && node["port"] == cfg["port"]
 }
-pub fn sync(shared: &Shared, workers: &mut HashMap<Key, Worker>, tree: &Value, cfg: &Value) {
+
+pub fn endpoint(node: &Value) -> Option<Value> {
+    // Only the address may come from the session tree. Never accept key
+    // paths, trust settings or optional metrics supplied by a session.
+    matches(node, node)
+        .then(|| json!({"host":node["host"],"username":node["username"],"port":node["port"]}))
+}
+
+fn profile(cfg: &Value, name: &str, node: &Value) -> Option<Value> {
+    // Wait for verified storage before starting even a default monitor.
+    let hosts = cfg["hosts"].as_object()?;
+    if cfg["stopped"].get(name).is_some() {
+        return None;
+    }
+    match hosts.get(name) {
+        Some(saved) => matches(node, saved).then(|| saved.clone()),
+        None => endpoint(node),
+    }
+}
+
+pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
+    let Workers {
+        live: workers,
+        unconfirmed,
+    } = pool;
     let mut targets = resolve(tree);
     let mut configs = HashMap::new();
     targets.retain(|name, k| {
-        let c = &cfg["hosts"][name];
-        let Some(node) = tree
-            .as_array()
-            .and_then(|nodes| nodes.iter().find(|n| n["id"] == k.node))
-        else {
+        let Some(node) = tree.as_array().and_then(|nodes| {
+            nodes
+                .iter()
+                .find(|n| n["id"] == k.node && n["label"] == *name)
+        }) else {
             return false;
         };
-        if !matches(node, c) {
+        let Some(mut transport) = profile(cfg, name, node) else {
             return false;
-        }
+        };
+        let sampling = Sampling {
+            poll: PollInterval::for_host(&transport),
+            fields: details::Fields::for_host(&transport),
+            top: processes::Options::for_host(&transport),
+        };
         // Changing the disk, cadence or detail rows must not restart SSH.
-        let mut transport = c.clone();
         let fields = transport.as_object_mut().unwrap();
         fields.remove("mount");
         fields.remove("pollSeconds");
         for (id, _) in details::OPTIONS.into_iter().chain(processes::OPTIONS) {
             fields.remove(id);
         }
-        configs.insert(
-            k.clone(),
-            (
-                transport,
-                Sampling {
-                    poll: PollInterval::for_host(c),
-                    fields: details::Fields::for_host(c),
-                    top: processes::Options::for_host(c),
-                },
-            ),
-        );
+        let automatic = cfg["hosts"].get(name).is_none();
+        configs.insert(k.clone(), (transport, sampling, automatic));
         true
     });
     let mut visible = HashSet::new();
@@ -108,7 +135,7 @@ pub fn sync(shared: &Shared, workers: &mut HashMap<Key, Worker>, tree: &Value, c
     // Visibility gates new logins, including retries. Keep an existing sampler
     // across tab switches and splits while the configured connection stays active.
     workers.retain(|key, w| {
-        let Some((transport, sampling)) = configs.get(key) else {
+        let Some((transport, sampling, _)) = configs.get(key) else {
             return false;
         };
         if transport != &w.config {
@@ -122,15 +149,24 @@ pub fn sync(shared: &Shared, workers: &mut HashMap<Key, Worker>, tree: &Value, c
             w.last = Instant::now();
         }
         while w.heartbeats.try_recv().is_ok() {
+            unconfirmed.remove(key);
             w.last = Instant::now()
+        }
+        if unconfirmed.contains(key) && w.child.try_wait().ok().flatten().is_some() {
+            // Reap a failed initial login promptly. Only a saved profile retries.
+            return false;
         }
         w.last.elapsed() < w.sampling.poll.worker_timeout()
     });
+    unconfirmed.retain(|key| configs.get(key).is_some_and(|(_, _, auto)| *auto));
     for key in visible {
         if workers.contains_key(&key) {
             continue;
         }
-        let (transport, sampling) = configs.remove(&key).unwrap();
+        let (transport, sampling, automatic) = configs.remove(&key).unwrap();
+        if automatic && !unconfirmed.insert(key.clone()) {
+            continue;
+        }
         if let Ok(w) = spawn(shared.clone(), key.clone(), transport, sampling) {
             workers.insert(key, w);
         }
@@ -298,7 +334,7 @@ fn spawn(shared: Shared, key: Key, cfg: Value, sampling: Sampling) -> io::Result
 #[test]
 fn splitting_or_closing_the_original_pane_keeps_only_that_connections_history() {
     let shared = Shared::default();
-    let mut workers = HashMap::new();
+    let mut workers = Workers::default();
     let cfg = json!({"hosts":{"lab":{"host":"localhost","port":22,"username":"dev"}}});
     let mut node = json!({
         "label":"lab","id":"node-1","connectionId":"conn-1","connectionState":"active",
@@ -331,6 +367,58 @@ fn splitting_or_closing_the_original_pane_keeps_only_that_connections_history() 
     assert!(shared.lock().unwrap().stats.is_empty());
     node["terminalIds"] = json!([]);
     sync(&shared, &mut workers, &json!([node]), &cfg);
+    assert!(shared.lock().unwrap().targets.is_empty());
+}
+
+#[test]
+fn defaults_only_use_a_valid_endpoint_after_storage_load() {
+    let node = json!({"host":"lab","port":2222,"username":"dev",
+        "identityFile":"untrusted","knownHostsFile":"untrusted","pollSeconds":1,
+        "mount":"/backup","showUsers":true,"showCpuTop":true});
+    assert!(profile(&Value::Null, "lab", &node).is_none());
+    let empty = json!({"hosts":{}});
+    let auto = profile(&empty, "lab", &node).unwrap();
+    assert_eq!(auto, json!({"host":"lab","port":2222,"username":"dev"}));
+    assert_eq!(PollInterval::for_host(&auto).seconds(), 3);
+    assert_eq!(details::Fields::for_host(&auto).tick(), b"\n");
+    assert!(processes::Options::for_host(&auto) == processes::Options::default());
+    let saved = json!({"hosts":{"lab":node}});
+    assert_eq!(profile(&saved, "lab", &node), Some(node.clone()));
+    let mut other = node;
+    other["port"] = json!(22);
+    assert!(profile(&saved, "lab", &other).is_none());
+    other["host"] = json!("-invalid");
+    assert!(profile(&empty, "new", &other).is_none());
+}
+
+#[test]
+fn auto_monitor_respects_visibility_stop_and_new_connection_ids() {
+    let shared = Shared::default();
+    let mut pool = Workers::default();
+    let mut cfg = json!({"hosts":{},"opacity":85});
+    let mut node = json!({"label":"lab","id":"n","connectionId":"c","connectionState":"active",
+        "host":"localhost","port":22,"username":"dev","terminalIds":["1"]});
+    sync(&shared, &mut pool, &json!([node]), &cfg);
+    let key = shared.lock().unwrap().targets["lab"].clone();
+    assert_eq!(shared.lock().unwrap().alpha, 216);
+    assert!(pool.live.is_empty() && pool.unconfirmed.is_empty());
+    // A previous automatic login failed. Repeated tree updates must not
+    // initiate a second attempt while this terminal is still connected.
+    pool.unconfirmed.insert(key.clone());
+    shared
+        .lock()
+        .unwrap()
+        .titles
+        .set_windows(vec!["lab".into()]);
+    sync(&shared, &mut pool, &json!([node]), &cfg);
+    assert!(pool.live.is_empty() && pool.unconfirmed.contains(&key));
+    shared.lock().unwrap().titles.set_windows(vec![]);
+    node["connectionId"] = json!("new");
+    sync(&shared, &mut pool, &json!([node]), &cfg);
+    assert!(pool.unconfirmed.is_empty());
+    assert_ne!(shared.lock().unwrap().targets["lab"], key);
+    cfg["stopped"] = json!({"lab":true});
+    sync(&shared, &mut pool, &json!([node]), &cfg);
     assert!(shared.lock().unwrap().targets.is_empty());
 }
 

@@ -1,9 +1,9 @@
 {
   "id": "io.github.oxide-hud",
   "name": "SSH Glass Monitor",
-  "version": "0.2.14",
+  "version": "0.2.15",
   "license": "MIT",
-  "description": "Preview Linux metrics per host, including uptime, load and logged-in users. Uses a separate Windows OpenSSH connection.",
+  "description": "Automatically monitor visible Linux SSH terminals with a click-through overlay. Uses a separate Windows OpenSSH connection.",
   "engines": {
     "oxideterm": "=2.7.0-beta.2"
   },
