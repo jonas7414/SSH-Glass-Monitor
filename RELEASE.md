@@ -1,4 +1,4 @@
-Download **SSH-Glass-0.2.0-Windows-x64.zip** for OxideTerm 2.7.0-beta.2. [繁體中文](https://github.com/jonas7414/oxideterm-server-status-bar/blob/v0.2.0/README.zh-TW.md)
+Download **SSH-Glass-0.2.0-Windows-x64.zip** for OxideTerm 2.7.0-beta.2. [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.0/README.zh-TW.md)
 
 - Select a connected SSH profile, load Linux mount points and set global opacity in **SSH Glass Settings**. Save separate disks per host. No PowerShell, JSON editing or OxideTerm patches.
 - In **Plugin Manager → Installed → Open Directory**, extract the ZIP into `io.github.oxide-hud` with plugin.json directly inside. Refresh and enable. Beta.2’s Import Package preview worked but Install stalled in Linux tests.

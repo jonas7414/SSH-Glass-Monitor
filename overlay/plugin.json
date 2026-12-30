@@ -22,7 +22,7 @@
   "tags": [
     "host-tools"
   ],
-  "repository": "https://github.com/jonas7414/oxideterm-server-status-bar",
+  "repository": "https://github.com/jonas7414/SSH-Glass-Monitor",
   "contributes": {
     "tabs": [
       {

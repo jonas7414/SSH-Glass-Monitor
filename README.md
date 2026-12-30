@@ -4,7 +4,7 @@
 
 Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.0 for Windows x64](https://github.com/jonas7414/oxideterm-server-status-bar/releases/download/v0.2.0/SSH-Glass-0.2.0-Windows-x64.zip) · [Checksums](https://github.com/jonas7414/oxideterm-server-status-bar/releases/tag/v0.2.0) · [Details and testing](overlay/README.md)
+[Download v0.2.0 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.0/SSH-Glass-0.2.0-Windows-x64.zip) · [Checksums](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.0) · [Details and testing](overlay/README.md)
 
 ![Settings in the official Linux beta.2 test environment](overlay/evidence/reopened.png)
 

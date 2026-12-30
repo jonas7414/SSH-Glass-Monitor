@@ -4,7 +4,7 @@
 
 用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-[下載 Windows x64 v0.2.0](https://github.com/jonas7414/oxideterm-server-status-bar/releases/download/v0.2.0/SSH-Glass-0.2.0-Windows-x64.zip)
+[下載 Windows x64 v0.2.0](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.0/SSH-Glass-0.2.0-Windows-x64.zip)
 
 ![原版 Linux beta.2 設定頁實測](evidence/reopened.png)
 
