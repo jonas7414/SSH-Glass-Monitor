@@ -4,7 +4,7 @@
 
 Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, poll interval, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.10 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.10/SSH-Glass-0.2.10-Windows-x64.zip) · [Checksums](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.10) · [Details and testing](overlay/README.md)
+[Download v0.2.11 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.11/SSH-Glass-0.2.11-Windows-x64.zip) · [Checksums](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.11) · [Details and testing](overlay/README.md)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="overlay/evidence/ssh-glass-capacity-dark.png">
@@ -50,6 +50,18 @@ The menu refreshes with each sample and lists the root filesystem and mounts bac
 
 The tooltip uses the same `df -Pk` sample without extra SSH requests. Available space excludes reserved blocks, so it can be less than the total minus the used space.
 
+## One host in multiple windows
+
+1. Open a second terminal on the same SSH node with **Host & session → New Terminal**.
+2. Right-click its tab and select **Split & window → Move to New Window**. Both windows show the same readings and chart history. Drag either six-dot handle to move just that card.
+3. Choose **Return to Main Window** to dock the tab. The original card keeps its position and the charts continue scrolling.
+
+The windows share one monitoring SSH connection, poll interval and disk selection. A new window starts at the top right with the history already collected. Different SSH nodes keep separate readings. Use a distinct profile name for each node.
+
+![Two alpha windows with the second card dragged down](overlay/evidence/same-server-drag.png)
+
+_Win32 test windows under Wine, using the live session tree from [stock Linux beta.2](overlay/evidence/same-server-linux.png). See [before dragging](overlay/evidence/same-server.png) and [after docking](overlay/evidence/reattached.png)._
+
 ## Charts and background sampling
 
 The time range is **20 × the host’s SSH poll interval**. The overlay shows the range in its header. With a 60-second interval, `Last 20m` covers the last 20 minutes.
@@ -64,7 +76,7 @@ _The second monitor has collected about eight minutes of data. New charts fill f
 
 Each active connection keeps up to 20 minutes of readings in memory. Changing the interval rescales the existing data at the next reading. The plugin never requests older data from the server. At startup it takes two readings about one second apart to calculate rates, then uses the saved interval. Charts scroll locally at a target of **30 FPS**. Numbers show the last measurement. Animation stops when all overlays are hidden.
 
-**Split panes** on the same SSH connection share a single overlay. Splitting vertically or horizontally, switching focus or closing either pane keeps the history and the monitoring connection. OxideTerm adds a pane count such as `lab (2)` automatically. Leave the original profile name unchanged. A combined tab with different hosts cannot be reliably mapped to the focused pane. Use separate tabs or windows for those hosts.
+**Split panes** on the same SSH node share one overlay per window. Splitting vertically or horizontally, switching focus or closing either pane keeps the history and the monitoring connection. OxideTerm adds a pane count such as `lab (2)` automatically. Leave the original profile name unchanged. A combined tab with different hosts cannot be reliably mapped to the focused pane. Use separate tabs or windows for those hosts.
 
 Switching tabs hides the overlay while existing monitors keep sampling active SSH sessions. The overlay returns automatically when you switch back. Disconnecting or clicking **Stop** ends monitoring. New logins and retries only start when the matching tab is visible.
 
@@ -84,4 +96,4 @@ OxideTerm beta.2 hides its saved key paths. A key available only in OxideTerm ca
 
 The native Rust plugin requests `sessions.read`, `ui.write` and `plugin.settings.write` for session matching, controls and persistent plugin storage. Loading disks starts a short OpenSSH connection. Each configured visible session starts a separate SSH connection that runs a fixed script at the selected interval. Keep the tab title identical to the profile name. The Monitor panel may stay closed.
 
-Theme changes were verified in stock Linux beta.2. Chart and split tests used a Win32 test host under Wine, simulated pane changes and two local SSH connections to Linux. Chart tests used simulated timestamps to cover a full 20 minutes. Native Windows end-to-end verification is pending.
+We opened, detached and docked two terminals on stock Linux beta.2. A test bridge forwarded the plugin protocol to the Windows executable under Wine and mirrored the window count in a Win32 test host. One OpenSSH sampler read Linux metrics throughout. The test bridge is separate from the plugin. Native Windows end-to-end verification is pending.

@@ -4,7 +4,7 @@
 
 用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、取樣間隔、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-[下載 Windows x64 v0.2.10](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.10/SSH-Glass-0.2.10-Windows-x64.zip) · [校驗碼](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.10) · [詳細說明與測試](overlay/README.zh-TW.md)
+[下載 Windows x64 v0.2.11](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.11/SSH-Glass-0.2.11-Windows-x64.zip) · [校驗碼](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.11) · [詳細說明與測試](overlay/README.zh-TW.md)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="overlay/evidence/ssh-glass-capacity-dark.png">
@@ -50,6 +50,18 @@ _SSH Glass Monitor 0.2.8 的 Windows 版示範。主機 atlas 和監控數值均
 
 容量提示直接使用同一次 `df -Pk` 取樣，不會額外發送 SSH 請求。可用空間已扣除檔案系統保留的空間，因此可能小於總容量減去已用空間的差額。
 
+## 同一台主機開多個獨立視窗
+
+1. 在同一個 SSH 節點上，從 **Host & session → New Terminal** 開啟第二個終端。
+2. 在新分頁上按右鍵，選 **Split & window → Move to New Window**。兩個視窗各自顯示一張卡片，數值和曲線同步。拖曳六點把手只會移動該視窗的卡片。
+3. 按 **Return to Main Window** 把分頁移回主視窗。原本的卡片會留在原位，曲線持續更新。
+
+同一個 SSH 節點的視窗共用一條監控連線、取樣間隔和磁碟選擇。新視窗的卡片預設在右上角，會直接顯示已累積的歷史資料。不同 SSH 節點各自取樣，請為每個節點設定不同的名稱。
+
+![同一台 alpha 主機的兩個視窗，右側卡片已向下移動](overlay/evidence/same-server-drag.png)
+
+_這是 Wine 下的 Win32 測試視窗，使用[原版 Linux beta.2 視窗](overlay/evidence/same-server-linux.png)即時回報的 SSH 工作階段資料。另見[拖曳前](overlay/evidence/same-server.png)和[合併後](overlay/evidence/reattached.png)。_
+
 ## 曲線與背景取樣
 
 曲線的時間範圍會自動設為**該主機 SSH 取樣間隔的 20 倍**。每 60 秒取樣一次時，浮窗右上角會顯示 `Last 20m`，代表最近 20 分鐘。
@@ -64,7 +76,7 @@ _第二張圖已累積約 8 分鐘的資料。剛開始監控時，曲線會從�
 
 每條監控連線各自在記憶體保留最近 20 分鐘的讀數。更改間隔後，下次取樣會按新範圍重畫已有資料，不會向主機補抓過去的資料。開始監控時會先以約 1 秒的間隔讀取兩次計數器來計算速率，接著按設定取樣。曲線在本機以 **30 FPS** 為目標平滑捲動，數字顯示最新實測值。所有浮窗隱藏時，動畫會暫停。
 
-**分割窗格**時，同一條 SSH 連線共用一張監控卡片。上下或左右分割、切換焦點、關閉任一窗格，都會保留原本的曲線與監控連線。OxideTerm 會自動加上窗格數量，例如 `125 (2)`，不必手動更名。若把不同主機合併在同一分頁，插件無法可靠辨識焦點所在的主機，建議改用不同分頁或獨立視窗。
+**分割窗格**時，同一個視窗內的同主機窗格共用一張監控卡片。上下或左右分割、切換焦點、關閉任一窗格，都會保留原本的曲線與監控連線。OxideTerm 會自動加上窗格數量，例如 `125 (2)`，不必手動更名。若把不同主機合併在同一分頁，插件無法可靠辨識焦點所在的主機，建議改用不同分頁或獨立視窗。
 
 切到其他分頁時，浮窗會隱藏，已開始監控的 SSH 工作階段會繼續取樣。切回原分頁時，浮窗會自動恢復。斷線或按 **Stop** 就會停止監控。只有符合設定的分頁在畫面上時，插件才會發起或重試連線。
 
@@ -84,4 +96,4 @@ OxideTerm beta.2 會隱藏已存的金鑰路徑，因此無法使用只存在 Ox
 
 Rust 原生插件透過 `sessions.read` 比對工作階段、`ui.write` 建立設定頁，並用 `plugin.settings.write` 保存設定。讀取磁碟會短暫連線。插件會為畫面上已設定的終端另開一條 SSH 連線，按各主機設定的間隔取樣。請維持分頁標題與連線名稱一致。可以關閉 Monitor 面板。
 
-主題切換已在原版 Linux beta.2 驗證。曲線與分割測試在 Wine 的 Win32 測試視窗模擬窗格變化，透過兩條本機 SSH 連線讀取 Linux 數據。完整 20 分鐘的曲線另用模擬時間戳記驗證。原生 Windows 端到端測試尚未完成。
+在原版 Linux beta.2 實際開啟、拉出和合併分頁。測試程式將插件通訊轉送到 Wine 下的 Windows 執行檔，並依實際視窗數量建立 Win32 測試視窗。全程只有一條 OpenSSH 監控連線讀取 Linux 數據。測試程式不隨插件安裝。原生 Windows 端到端測試尚未完成。

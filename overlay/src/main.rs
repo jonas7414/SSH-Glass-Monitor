@@ -155,7 +155,6 @@ impl Series {
 type Shared = Arc<Mutex<State>>;
 #[derive(Default)]
 struct State {
-    visible: HashSet<String>,
     titles: titles::Titles,
     targets: HashMap<String, Key>,
     stats: HashMap<Key, Series>,

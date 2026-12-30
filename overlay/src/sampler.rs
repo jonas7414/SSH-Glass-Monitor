@@ -54,11 +54,9 @@ pub fn sync(shared: &Shared, workers: &mut HashMap<Key, Worker>, tree: &Value, c
         let mut s = shared.lock().unwrap();
         s.alpha = (cfg["opacity"].as_u64().unwrap_or(65).clamp(10, 100) * 255 / 100) as u8;
         s.stats.retain(|k, _| configs.contains_key(k));
-        s.titles = titles::Titles::from_tree(tree);
-        for raw in &s.visible {
-            if let Some(titles::Match::Confirmed(name)) = s.titles.lookup(raw)
-                && let Some(key) = targets.get(name)
-            {
+        s.titles.set_tree(tree);
+        for name in s.titles.visible_profiles() {
+            if let Some(key) = targets.get(name) {
                 visible.insert(key.clone());
             }
         }

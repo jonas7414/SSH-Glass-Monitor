@@ -116,7 +116,7 @@ mod fixture {
                 )
             };
             let a = make(w!("alpha"), 32);
-            let b = make(w!("beta"), 740);
+            let mut b = make(w!("beta"), 740);
             assert!(!a.is_null() && !b.is_null());
             let mut plugin = Command::new("bin/oxide-hud.exe").spawn().unwrap();
             loop {
@@ -131,6 +131,26 @@ mod fixture {
                 if let Ok(op) = std::fs::read_to_string("action.txt") {
                     let _ = std::fs::remove_file("action.txt");
                     match op.trim() {
+                        // Moving a tab out and back creates and destroys the
+                        // second owner HWND without ending its SSH terminal.
+                        "merge" if !b.is_null() => {
+                            DestroyWindow(b);
+                            b = null_mut();
+                        }
+                        "detach" if b.is_null() => {
+                            b = make(w!("alpha"), 740);
+                            assert!(!b.is_null());
+                        }
+                        "alpha" => {
+                            SendMessageW(b, WM_APP + 1, 0, 0);
+                        }
+                        "beta" => {
+                            SendMessageW(b, WM_APP + 1, 1, 0);
+                        }
+                        "split-alpha" => {
+                            SetWindowTextW(b, w!("alpha (2)"));
+                            InvalidateRect(b, null(), 1);
+                        }
                         "move" => {
                             SendMessageW(a, WM_APP, 96, 300);
                         }

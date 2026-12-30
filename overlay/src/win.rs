@@ -285,16 +285,10 @@ unsafe fn run_ui(shared: Shared) {
             foreground = GetForegroundWindow();
             all.list.clear();
             EnumWindows(Some(collect), &mut all as *mut _ as isize);
-            let mut shown = HashSet::new();
-            let mut duplicates = HashSet::new();
-            for (_, title, _) in &all.list {
-                if !shown.insert(title.clone()) {
-                    duplicates.insert(title.clone());
-                }
-            }
-            all.list.retain(|(_, title, _)| !duplicates.contains(title));
-            shown.retain(|n| !duplicates.contains(n));
-            shared.lock().unwrap().visible = shown;
+            // Each HWND keeps its own layer and grip. Matching terminals on
+            // the same SSH node share the sampler and its timestamped series.
+            let shown = all.list.iter().map(|(_, title, _)| title.clone()).collect();
+            shared.lock().unwrap().titles.set_windows(shown);
             offsets.retain(|h, _| IsWindow(*h) != 0);
         }
         keep.clear();
