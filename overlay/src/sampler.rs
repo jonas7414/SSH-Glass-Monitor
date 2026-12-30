@@ -54,15 +54,18 @@ pub fn sync(shared: &Shared, workers: &mut HashMap<Key, Worker>, tree: &Value, c
         let mut s = shared.lock().unwrap();
         s.alpha = (cfg["opacity"].as_u64().unwrap_or(65).clamp(10, 100) * 255 / 100) as u8;
         s.stats.retain(|k, _| configs.contains_key(k));
-        for (name, key) in &targets {
-            if s.visible.contains(name) {
+        s.titles = titles::Titles::from_tree(tree);
+        for raw in &s.visible {
+            if let Some(titles::Match::Confirmed(name)) = s.titles.lookup(raw)
+                && let Some(key) = targets.get(name)
+            {
                 visible.insert(key.clone());
             }
         }
         s.targets = targets;
     }
     // Visibility gates new logins, including retries. Keep an existing sampler
-    // across tab switches only while this exact configured session stays active.
+    // across tab switches and splits while the configured connection stays active.
     workers.retain(|key, w| {
         let Some((transport, poll)) = configs.get(key) else {
             return false;
@@ -176,6 +179,45 @@ fn spawn(shared: Shared, key: Key, cfg: Value, poll: PollInterval) -> io::Result
         heartbeats: rx,
     })
 }
+#[test]
+fn splitting_or_closing_the_original_pane_keeps_only_that_connections_history() {
+    let shared = Shared::default();
+    let mut workers = HashMap::new();
+    let cfg = json!({"hosts":{"lab":{"host":"localhost","port":22,"username":"dev"}}});
+    let mut node = json!({
+        "label":"lab","id":"node-1","connectionId":"conn-1","connectionState":"active",
+        "host":"localhost","port":22,"username":"dev","terminalIds":["1"]
+    });
+    // The monitor is already running in a hidden tab. No login is needed.
+    sync(&shared, &mut workers, &json!([node]), &cfg);
+    let key = shared.lock().unwrap().targets["lab"].clone();
+    let time = Instant::now();
+    shared
+        .lock()
+        .unwrap()
+        .stats
+        .entry(key.clone())
+        .or_default()
+        .push_sample(Sample {
+            time,
+            values: [42.; 4],
+            poll: PollInterval::default(),
+        });
+    for ids in [json!(["1", "2"]), json!(["2", "1"]), json!(["2"])] {
+        node["terminalIds"] = ids;
+        sync(&shared, &mut workers, &json!([node]), &cfg);
+        let state = shared.lock().unwrap();
+        assert_eq!(state.targets["lab"], key);
+        assert_eq!(state.stats[&key].points[0].time, time);
+    }
+    node["connectionId"] = json!("conn-2");
+    sync(&shared, &mut workers, &json!([node]), &cfg);
+    assert!(shared.lock().unwrap().stats.is_empty());
+    node["terminalIds"] = json!([]);
+    sync(&shared, &mut workers, &json!([node]), &cfg);
+    assert!(shared.lock().unwrap().targets.is_empty());
+}
+
 #[test]
 fn require_endpoint_match() {
     let a = json!({"host":"lab","port":22,"username":"dev"});

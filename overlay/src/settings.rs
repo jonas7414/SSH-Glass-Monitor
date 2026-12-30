@@ -344,7 +344,7 @@ impl Settings {
             controls.push(json!({"kind":"markdown","text":"Loading settings…"}));
         } else if self.ready && self.hosts.is_empty() {
             controls.push(json!({"kind":"emptyState","icon":"server","label":"Connect a Linux SSH host",
-                "description":"Use a unique profile name and one terminal per host. This list refreshes automatically."}));
+                "description":"Use a unique profile name. Split panes on the same SSH connection share one monitor."}));
         } else if self.ready {
             controls.push(self.editor());
         }
@@ -620,7 +620,6 @@ mod tests {
         let shared = Shared::default();
         let key = Key {
             node: "n".into(),
-            session: "s".into(),
             connection: "c".into(),
         };
         let mut s = Settings {

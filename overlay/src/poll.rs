@@ -13,6 +13,8 @@ impl Default for PollInterval {
 
 impl PollInterval {
     pub const CHOICES: [u64; 8] = [1, 2, 3, 5, 10, 15, 30, 60];
+    // Keep enough history to switch to the slowest setting without losing data.
+    pub const MAX_HISTORY: Duration = Self(Self::CHOICES[Self::CHOICES.len() - 1]).chart_window();
 
     pub fn new(seconds: u64) -> Option<Self> {
         Self::CHOICES.contains(&seconds).then_some(Self(seconds))
@@ -31,6 +33,20 @@ impl PollInterval {
 
     pub fn period(self) -> Duration {
         Duration::from_secs(self.0)
+    }
+
+    pub const fn chart_window(self) -> Duration {
+        Duration::from_secs(self.0 * 20)
+    }
+
+    #[cfg(any(windows, test))]
+    pub fn chart_label(self) -> String {
+        let secs = self.chart_window().as_secs();
+        match (secs / 60, secs % 60) {
+            (0, s) => format!("{s}s"),
+            (m, 0) => format!("{m}m"),
+            (m, s) => format!("{m}m{s}s"),
+        }
     }
 
     // Allow for network and sampling latency beyond the expected wait.
@@ -75,6 +91,19 @@ mod tests {
                 3
             );
         }
+    }
+
+    #[test]
+    fn chart_windows_cover_twenty_intervals_with_exact_labels() {
+        let labels = ["20s", "40s", "1m", "1m40s", "3m20s", "5m", "10m", "20m"];
+        assert_eq!(labels.len(), PollInterval::CHOICES.len());
+        for (seconds, label) in PollInterval::CHOICES.into_iter().zip(labels) {
+            let poll = PollInterval::new(seconds).unwrap();
+            assert_eq!(poll.chart_window(), poll.period() * 20);
+            assert_eq!(poll.chart_label(), label);
+            assert!(poll.chart_window() <= PollInterval::MAX_HISTORY);
+        }
+        assert_eq!(PollInterval::MAX_HISTORY, Duration::from_secs(1200));
     }
 
     #[test]

@@ -146,6 +146,12 @@ mod fixture {
                         "return" => {
                             SetWindowTextW(b, w!("beta"));
                         }
+                        "split" => {
+                            SetWindowTextW(b, w!("beta (2)"));
+                        }
+                        "split-three" => {
+                            SetWindowTextW(b, w!("beta (3)"));
+                        }
                         "hide-hud" => {
                             // Simulate a hidden owned popup without destroying it.
                             let mut hud = null_mut();

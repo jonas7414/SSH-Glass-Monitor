@@ -20,14 +20,16 @@ mod sampler;
 mod settings;
 mod theme;
 use theme::Theme;
+mod titles;
 #[cfg(windows)]
 mod win;
+
+const TREE_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 struct Key {
     node: String,
     connection: String,
-    session: String,
 }
 // Keep timing with each point so changing the interval does not reinterpret
 // earlier gaps in this session's chart.
@@ -109,9 +111,8 @@ impl Series {
             self.points.clear();
             return None;
         }
-        let now = Instant::now();
-        self.points.push_back(Sample {
-            time: now,
+        self.push_sample(Sample {
+            time: Instant::now(),
             poll,
             values: [
                 (100. * (1. - (idle - prev[1]) / ticks)).clamp(0., 100.),
@@ -120,21 +121,42 @@ impl Series {
                 (tx - prev[3]) / dt,
             ],
         });
-        // Retain the segment crossing the left edge of the scrolling minute.
+        Some(())
+    }
+
+    fn push_sample(&mut self, sample: Sample) {
+        self.points.push_back(sample);
+        // Retain one point at or before the left edge for a continuous line.
         while self
             .points
             .get(1)
-            .is_some_and(|point| now.duration_since(point.time) >= Duration::from_secs(60))
+            .is_some_and(|p| sample.time.duration_since(p.time) >= PollInterval::MAX_HISTORY)
         {
             self.points.pop_front();
         }
-        Some(())
+    }
+
+    #[cfg(any(windows, test))]
+    fn chart_samples(&self) -> chart::Samples {
+        let Some(last) = self.points.back() else {
+            return chart::Samples::new();
+        };
+        let window = last.poll.chart_window();
+        let first = self
+            .points
+            .partition_point(|p| last.time.duration_since(p.time) >= window);
+        // Only copy the visible history and its crossing segment into the HUD.
+        self.points
+            .range(first.saturating_sub(1)..)
+            .copied()
+            .collect()
     }
 }
 type Shared = Arc<Mutex<State>>;
 #[derive(Default)]
 struct State {
     visible: HashSet<String>,
+    titles: titles::Titles,
     targets: HashMap<String, Key>,
     stats: HashMap<Key, Series>,
     alpha: u8,
@@ -151,21 +173,20 @@ fn resolve(tree: &Value) -> HashMap<String, Key> {
             valid.remove(title);
             continue;
         }
-        if n["connectionState"] != "active" || n["terminalIds"].as_array().map(Vec::len) != Some(1)
-        {
+        // CPU, RAM, network and disk belong to the connection. A split creates
+        // another terminal on this node, and either pane can be closed first.
+        if n["connectionState"] != "active" || titles::terminal_count(n) == 0 {
             continue;
         }
-        if let (Some(node), Some(connection), Some(session)) = (
-            n["id"].as_str(),
-            n["connectionId"].as_str(),
-            n["terminalIds"][0].as_str(),
+        if let (Some(node), Some(connection)) = (
+            n["id"].as_str().filter(|s| !s.is_empty()),
+            n["connectionId"].as_str().filter(|s| !s.is_empty()),
         ) {
             valid.insert(
                 title.to_owned(),
                 Key {
                     node: node.into(),
                     connection: connection.into(),
-                    session: session.into(),
                 },
             );
         }
@@ -223,7 +244,7 @@ fn run() -> io::Result<()> {
                 None,
                 json!({"type":"callHostApi","requestId":tree_id,"namespace":"sessions","method":"getTree","args":{}}),
             )?;
-            next = Instant::now() + Duration::from_secs(2);
+            next = Instant::now() + TREE_INTERVAL;
         }
         let v = match rx.recv_timeout(if active {
             next.saturating_duration_since(Instant::now())
@@ -335,14 +356,27 @@ mod tests {
     fn mapping() {
         let a = node("1", "a");
         let b = node("2", "b");
-        assert_eq!(resolve(&json!([a, b]))["a"].session, "1");
-        assert_eq!(resolve(&json!([b, a]))["b"].session, "2");
+        assert_eq!(resolve(&json!([a, b]))["a"].node, "1");
+        assert_eq!(resolve(&json!([b, a]))["b"].node, "2");
         assert!(resolve(&json!([a, node("3", "a")])).is_empty());
         let mut split = a.clone();
         split["terminalIds"] = json!(["1", "2"]);
         let mut lost = b.clone();
         lost["connectionState"] = json!("error");
-        assert!(resolve(&json!([lost, split])).is_empty());
+        assert_eq!(resolve(&json!([lost, split])), resolve(&json!([a])));
+        split["terminalIds"] = json!(["2"]);
+        assert_eq!(resolve(&json!([split])), resolve(&json!([a])));
+        split["connectionId"] = json!("reconnected");
+        assert_ne!(resolve(&json!([split])), resolve(&json!([a])));
+        for ids in [
+            json!([]),
+            json!([""]),
+            json!(["1", null]),
+            json!(["1", "1"]),
+        ] {
+            split["terminalIds"] = ids;
+            assert!(resolve(&json!([split])).is_empty());
+        }
     }
     fn read(s: &mut Series, c: &str, n: &str, t: &str, m: &str) {
         s.mount = m.into();

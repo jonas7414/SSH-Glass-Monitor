@@ -11,7 +11,6 @@ pub const TOP: usize = 32;
 const STEP: usize = 22;
 pub const BOTTOM: usize = TOP + 3 * STEP + H;
 const SPAN: f64 = 103.;
-const PIXELS_PER_SEC: f64 = SPAN / 60.;
 
 #[derive(Default)]
 pub struct Chart {
@@ -38,8 +37,8 @@ impl Chart {
         self.samples = data;
     }
 
-    pub fn latest(&self) -> &[f64; 4] {
-        &self.samples.back().unwrap().values
+    pub fn latest(&self) -> &Sample {
+        self.samples.back().unwrap()
     }
 
     pub fn draw(
@@ -65,7 +64,9 @@ impl Chart {
         }
         let palette = self.palette.as_ref().unwrap();
         let mut changed = false;
-        let last = self.samples.back().unwrap();
+        let last = self.latest();
+        let pixels_per_sec = SPAN / last.poll.chart_window().as_secs_f64();
+        let hold = (last.poll.period().as_secs_f64() * pixels_per_sec) as f32;
         let elapsed = now.saturating_duration_since(last.time).as_secs_f64();
         // Ease the new tip and network scale briefly. Numeric readings always
         // show the unmodified sample, even during this transition.
@@ -76,7 +77,7 @@ impl Chart {
             let mut prev = None;
             for point in &self.samples {
                 let age = now.saturating_duration_since(point.time).as_secs_f64();
-                let x = (2. + SPAN - age * PIXELS_PER_SEC) as f32;
+                let x = (2. + SPAN - age * pixels_per_sec) as f32;
                 let normalized = |s: f64| (point.values[index] / s).min(1.);
                 let from = normalized(self.old_scale[index]);
                 let to = normalized(self.scale[index]);
@@ -93,7 +94,6 @@ impl Chart {
             }
             if let Some((_, _, x, y)) = prev {
                 // Hold the last value for at most one nominal sample period.
-                let hold = (last.poll.period().as_secs_f64() * PIXELS_PER_SEC) as f32;
                 stroke(&mut mask, (x, y), ((x + hold).min(105.), y));
             }
             for (row, alpha) in mask.as_chunks::<W>().0.iter().enumerate() {
@@ -145,6 +145,7 @@ pub fn over(rgb: u32, bg: u32, alpha: u8) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{PollInterval, Series};
     use std::time::Duration;
     fn point(time: Instant, value: f64) -> Sample {
         Sample {
@@ -154,6 +155,67 @@ mod tests {
         }
     }
     const COLORS: [u32; 4] = [0x62bfff, 0xd09eff, 0x65e7bc, 0xffca67];
+
+    #[test]
+    fn the_same_trend_fills_the_chart_at_every_poll_interval() {
+        let start = Instant::now();
+        let mut reference = None;
+        for seconds in PollInterval::CHOICES {
+            let poll = PollInterval::new(seconds).unwrap();
+            let mut series = Series::default();
+            for i in 0..=25 {
+                series.push_sample(Sample {
+                    time: start + poll.period() * i,
+                    values: [if i % 2 == 0 { 20. } else { 80. }; 4],
+                    poll,
+                });
+            }
+            let samples = series.chart_samples();
+            assert_eq!(samples.len(), 21);
+            assert_eq!(samples[0].time, start + poll.period() * 5);
+            let mut chart = Chart::default();
+            chart.set_samples(samples);
+            let now = chart.latest().time + poll.period() / 2;
+            let mut buffer = vec![0; 282 * 150];
+            chart.draw(now, &mut buffer, 282, 0, COLORS);
+            // Halfway to the next reading, the peak 10 intervals back is at x=51.
+            assert_ne!(buffer[(TOP + 5) * 282 + LEFT + 51], 0);
+            if let Some(expected) = &reference {
+                assert!(expected == &buffer, "unexpected chart at {seconds}s");
+            } else {
+                reference = Some(buffer);
+            }
+        }
+    }
+
+    #[test]
+    fn changing_poll_reuses_bounded_history_and_keeps_the_crossing_segment() {
+        let mut series = Series::default();
+        let start = Instant::now();
+        let sample = |secs, interval| Sample {
+            time: start + Duration::from_secs(secs),
+            values: [secs as f64; 4],
+            poll: PollInterval::new(interval).unwrap(),
+        };
+        for i in 0..=1300 {
+            series.push_sample(sample(i, 1));
+        }
+        assert_eq!(series.points.len(), 1201);
+        assert_eq!(series.chart_samples().len(), 21);
+        series.push_sample(sample(1301, 60));
+        let wide = series.chart_samples();
+        assert_eq!(wide.len(), 1201);
+        assert_eq!(wide[0].time, sample(101, 1).time);
+        assert_eq!(wide[0].poll.seconds(), 1);
+        series.push_sample(sample(1361, 60));
+        series.push_sample(sample(1364, 3));
+        let narrow = series.chart_samples();
+        assert_eq!(narrow.len(), 3);
+        assert_eq!(narrow[0].time, sample(1301, 60).time);
+        assert_eq!(narrow[0].poll.seconds(), 60);
+        assert_eq!(narrow[2].poll.seconds(), 3);
+    }
+
     #[test]
     fn scrolls_between_samples_without_moving_labels() {
         let now = Instant::now();
@@ -171,7 +233,7 @@ mod tests {
             0,
             COLORS
         ));
-        assert_eq!(*chart.latest(), [85.; 4]);
+        assert_eq!(chart.latest().values, [85.; 4]);
         let mut changed = 0;
         for (i, (a, b)) in first.iter().zip(buffer).enumerate() {
             if *a != b {
@@ -214,7 +276,7 @@ mod tests {
         for (ms, y) in [(0, 17), (160, 10), (320, 2)] {
             chart.draw(end + Duration::from_millis(ms), &mut buffer, 282, 0, COLORS);
             assert!(buffer[(TOP + y) * 282 + LEFT + 105] != 0);
-            assert_eq!(chart.latest()[0], 100.);
+            assert_eq!(chart.latest().values[0], 100.);
         }
     }
 

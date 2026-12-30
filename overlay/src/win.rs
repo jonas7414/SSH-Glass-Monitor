@@ -106,6 +106,7 @@ struct Hud {
     grip: HWND,
     h: HWND,
     stamp: Option<Stamp>,
+    confirmed_at: Instant,
     layer: Layer,
     chart: chart::Chart,
     pos: (i32, i32),
@@ -146,6 +147,7 @@ impl Hud {
             grip: grip::create(module, h),
             arrow: null_mut(),
             stamp: None,
+            confirmed_at: Instant::now(),
             layer,
             chart: chart::Chart::default(),
             pos,
@@ -296,9 +298,18 @@ unsafe fn run_ui(shared: Shared) {
             offsets.retain(|h, _| IsWindow(*h) != 0);
         }
         keep.clear();
-        for (owner, title, p) in &all.list {
-            let change = {
+        for (owner, raw, p) in &all.list {
+            let (change, confirmed_at) = {
                 let state = shared.lock().unwrap();
+                let old_hud = huds.get(owner);
+                let old = old_hud.and_then(|hud| hud.stamp.as_ref());
+                let previous = old_hud.zip(old).and_then(|(hud, stamp)| {
+                    (state.targets.get(&stamp.title) == Some(&stamp.key))
+                        .then_some((stamp.title.as_str(), hud.confirmed_at))
+                });
+                let Some((title, confirmed_at)) = state.titles.for_hud(raw, now, previous) else {
+                    continue;
+                };
                 let Some(key) = state.targets.get(title) else {
                     continue;
                 };
@@ -312,32 +323,32 @@ unsafe fn run_ui(shared: Shared) {
                 if time.elapsed() > last.poll.stale_after() {
                     continue;
                 }
-                let old = huds.get(owner).and_then(|hud| hud.stamp.as_ref());
                 let (mount, disk) = series.disk();
                 let changed = old.is_none_or(|stamp| {
                     stamp.time != time
                         || stamp.key != *key
                         || stamp.alpha != state.alpha
-                        || stamp.title != *title
+                        || stamp.title != title
                         || stamp.mount != mount
                         || stamp.disk != disk
                         || stamp.theme != state.theme
                 });
-                changed.then(|| {
+                let change = changed.then(|| {
                     (
                         Stamp {
                             time,
                             key: key.clone(),
-                            title: title.clone(),
+                            title: title.to_owned(),
                             alpha: state.alpha,
                             mount: mount.into(),
                             disk,
                             theme: state.theme,
                             multiple: series.disks.len() > 1,
                         },
-                        series.points.clone(),
+                        series.chart_samples(),
                     )
-                })
+                });
+                (change, confirmed_at)
             };
             let pos = match huds.get(owner) {
                 Some(hud) if !scan && !grip::active() => hud.pos,
@@ -357,6 +368,7 @@ unsafe fn run_ui(shared: Shared) {
                     e.insert(h)
                 }
             };
+            hud.confirmed_at = confirmed_at;
             if scan && IsWindow(hud.h) == 0 {
                 continue;
             }
@@ -477,9 +489,13 @@ fn format_rate(n: f64) -> String {
         format!("{n:.0} B/s")
     }
 }
-unsafe fn labels(dc: HDC, last: &[f64; 4], stamp: &Stamp) {
+unsafe fn labels(dc: HDC, last: &Sample, stamp: &Stamp) {
     let theme = stamp.theme;
-    text(dc, 28, WIDTH - 45, 17, theme.text, &stamp.title, DT_LEFT);
+    let range = format!("Last {}", last.poll.chart_label());
+    let end = WIDTH - 45;
+    let start = end - range.len() as i32 * 9;
+    text(dc, 28, start - 6, 17, theme.text, &stamp.title, DT_LEFT);
+    text(dc, start, end, 17, theme.muted, &range, DT_RIGHT);
     let dot = CreateSolidBrush(bgr(theme.accent));
     let old = SelectObject(dc, dot);
     let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
@@ -507,9 +523,9 @@ unsafe fn labels(dc: HDC, last: &[f64; 4], stamp: &Stamp) {
         let y = 42 + 22 * i as i32;
         text(dc, 14, 53, y, theme.muted, key, DT_LEFT);
         let value = if i < 2 {
-            format!("{:.1}%", last[i])
+            format!("{:.1}%", last.values[i])
         } else {
-            format_rate(last[i])
+            format_rate(last.values[i])
         };
         text(dc, 48, 143, y, theme.text, &value, DT_RIGHT);
     }
