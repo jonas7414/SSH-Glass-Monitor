@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     io::{self, BufRead, Read, Write},
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
@@ -21,19 +21,46 @@ struct Key {
 struct Series {
     prev: Option<[f64; 5]>,
     points: VecDeque<(Instant, [f64; 4])>,
-    disk: String,
+    disks: BTreeMap<String, String>,
+    mount: String,
+    choice: Option<String>,
 }
 impl Series {
-    fn update(&mut self, lines: &[String], mount: &str) -> Option<()> {
+    #[cfg(any(windows, test))]
+    fn disk(&self) -> String {
+        // If an external disk is detached, show the remaining mount without
+        // replacing the user's preference when it comes back.
+        if self.disks.len() == 1
+            && let Some((path, pct)) = self.disks.first_key_value()
+        {
+            return format!("{path}  {pct}");
+        }
+        let pct = self.disks.get(&self.mount).map_or("—", String::as_str);
+        format!("{}  {pct}", self.mount)
+    }
+    #[cfg(any(windows, test))]
+    fn choose(&mut self, mount: String) {
+        if self.disks.len() > 1 && self.disks.contains_key(&mount) && self.mount != mount {
+            self.mount = mount.clone();
+            self.choice = Some(mount);
+        }
+    }
+    fn update(&mut self, lines: &[String]) -> Option<()> {
         let mut a = HashMap::new();
-        let mut disk = "—";
+        let mut disks = BTreeMap::new();
         for line in lines {
             let mut parts = line.splitn(3, ' ');
             let tag = parts.next()?;
             if tag == "D" {
-                let pct = parts.next()?;
-                if parts.next() == Some(mount) {
-                    disk = pct;
+                if let (Some(pct), Some(mount)) = (parts.next(), parts.next())
+                    && pct
+                        .strip_suffix('%')
+                        .is_some_and(|v| v.parse::<u32>().is_ok())
+                    && mount.starts_with('/')
+                    && mount.len() <= 240
+                    && !mount.contains(char::is_control)
+                {
+                    disks.insert(mount.to_owned(), pct.to_owned());
                 }
                 continue;
             }
@@ -55,7 +82,7 @@ impl Series {
         if mem <= 0. || free > mem {
             return None;
         }
-        self.disk = format!("{mount}  {disk}");
+        self.disks = disks;
         let prev = self.prev.replace([total, idle, rx, tx, t])?;
         let dt = t - prev[4];
         let ticks = total - prev[0];
@@ -198,6 +225,7 @@ fn run() -> io::Result<()> {
                 };
                 ui.refresh(tree)?;
                 sampler::sync(&shared, &mut workers, tree, &ui.saved);
+                ui.sync_disks(&shared)?;
             } else {
                 ui.response(id, r)?;
             }
@@ -274,17 +302,46 @@ mod tests {
         assert!(resolve(&json!([lost, split])).is_empty());
     }
     fn read(s: &mut Series, c: &str, n: &str, t: &str, m: &str) {
+        s.mount = m.into();
+        s.update(&[
+            c.into(),
+            "M 100 25".into(),
+            n.into(),
+            t.into(),
+            "D 84% /backup pool".into(),
+            "D 45% /".into(),
+        ]);
+    }
+    #[test]
+    fn live_mounts_do_not_reset_samples_or_overwrite_missing_disk() {
+        let mut s = Series::default();
+        read(&mut s, "C 100 30", "N 200 100", "T 12", "/");
+        read(&mut s, "C 200 70", "N 800 100", "T 15", "/");
+        s.choose("/missing".into());
+        assert!(s.choice.is_none());
+        s.choose("/backup pool".into());
+        assert_eq!(s.disk(), "/backup pool  84%");
+        assert_eq!(s.points.len(), 1);
         s.update(
             &[
-                c.into(),
-                "M 100 25".into(),
-                n.into(),
-                t.into(),
-                "D 84% /backup pool".into(),
-            ],
-            m,
+                "C 300 120",
+                "M 100 25",
+                "N 900 200",
+                "T 18",
+                "D 60% /",
+                "D 61% /",
+                "D invalid /fake",
+            ]
+            .map(String::from),
         );
+        assert_eq!(s.disks.len(), 1);
+        assert_eq!(s.disk(), "/  61%");
+        assert_eq!(s.mount, "/backup pool");
+        assert_eq!(s.points.len(), 2);
+        s.choose("/".into());
+        assert_eq!(s.mount, "/backup pool");
     }
+
     #[test]
     fn sessions_and_rates() {
         let mut a = Series::default();
@@ -294,8 +351,8 @@ mod tests {
         }
         read(&mut a, "C 200 100", "N 500 160", "T 15", "/backup pool");
         read(&mut b, "C 200 70", "N 800 100", "T 15", "/");
-        assert_eq!(a.disk, "/backup pool  84%");
-        assert_eq!(b.disk, "/  —");
+        assert_eq!(a.disk(), "/backup pool  84%");
+        assert_eq!(b.disk(), "/  45%");
         assert_eq!(a.points[0].1[2], 100.);
         assert_eq!(b.points[0].1, [60., 75., 200., 0.]);
         read(&mut a, "C 5 1", "N 1 0", "T 2", "/");

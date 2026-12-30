@@ -4,7 +4,7 @@
 
 用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-[下載 Windows x64 v0.2.2](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.2/SSH-Glass-0.2.2-Windows-x64.zip) · [校驗碼](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.2) · [詳細說明與測試](overlay/README.zh-TW.md)
+[下載 Windows x64 v0.2.3](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.3/SSH-Glass-0.2.3-Windows-x64.zip) · [校驗碼](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.3) · [詳細說明與測試](overlay/README.zh-TW.md)
 
 ![舊版 0.2.0 設定頁，新版已移除私鑰輸入欄](overlay/evidence/reopened.png)
 
@@ -16,6 +16,14 @@
 4. 選 **SSH host**。自動選擇 SSH 金鑰，僅需視情況指定自訂 known_hosts 路徑。按 **Load disks**，選 **Disk**，調整所有主機共用的 **Overlay opacity**（10% 到 100%）。按 **Save and monitor** 後切回終端。每台主機可各自設定，按 **Stop monitoring** 可移除該筆設定。
 
 **beta.2 匯入限制** — 原版 Linux 測試兩次都能預覽 ZIP，但按 Install 後會停在安裝中，請使用上面的解壓方式。從 0.1.0 升級請重新選主機，新版不讀取舊的 hud.json。
+
+## 直接切換磁碟
+
+有兩個以上可選掛載點時，點 **Disk** 左側箭頭，選單會列出路徑與使用率，並勾選目前項目。選取後立即更新浮窗，並自動儲存到該主機設定，無須額外登入 SSH。原生選單開啟期間會繼續取樣，關閉選單後浮窗恢復重繪。
+
+清單隨每次取樣更新，包含根目錄及 /dev 裝置的掛載點。只有一個掛載點時隱藏箭頭。只有箭頭和拖曳把手會接收滑鼠點擊。
+
+![Win32 測試視窗，左邊一個掛載點，右邊三個掛載點](overlay/evidence/disk-menu.png)
 
 ## 移動浮窗
 

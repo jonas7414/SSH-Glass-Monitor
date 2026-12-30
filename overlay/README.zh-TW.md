@@ -4,7 +4,7 @@
 
 用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-[下載 Windows x64 v0.2.2](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.2/SSH-Glass-0.2.2-Windows-x64.zip)
+[下載 Windows x64 v0.2.3](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.3/SSH-Glass-0.2.3-Windows-x64.zip)
 
 ![舊版 0.2.0 設定頁，新版已移除私鑰輸入欄](evidence/reopened.png)
 
@@ -16,6 +16,14 @@
 4. 選 **SSH host**。自動選擇 SSH 金鑰，僅需視情況指定自訂 known_hosts 路徑。按 **Load disks**，選 **Disk**，調整所有主機共用的 **Overlay opacity**（10% 到 100%）。按 **Save and monitor** 後切回終端。每台主機可各自設定，按 **Stop monitoring** 可移除該筆設定。
 
 **beta.2 匯入限制** — 原版 Linux 測試兩次都能預覽 ZIP，但按 Install 後會停在安裝中，請使用上面的解壓方式。從 0.1.0 升級請重新選主機，新版不讀取舊的 hud.json。
+
+## 直接切換磁碟
+
+有兩個以上可選掛載點時，點 **Disk** 左側箭頭，選單會列出路徑與使用率，並勾選目前項目。選取後立即更新浮窗，並自動儲存到該主機設定，無須額外登入 SSH。原生選單開啟期間會繼續取樣，關閉選單後浮窗恢復重繪。
+
+清單隨每次取樣更新，包含根目錄及 /dev 裝置的掛載點。只有一個掛載點時隱藏箭頭。只有箭頭和拖曳把手會接收滑鼠點擊。
+
+![Win32 測試視窗，左邊一個掛載點，右邊三個掛載點](evidence/disk-menu.png)
 
 ## 移動浮窗
 
@@ -41,7 +49,7 @@ Rust 原生插件透過 `sessions.read` 比對工作階段、`ui.write` 建立�
 
 - 每個符合設定的可見 SSH Session 透過 Windows OpenSSH 建立額外連線，執行 src/sample.sh 的固定命令，每 3 秒讀取 /proc 與 df。沒有讀取 OxideTerm 密碼、共用其 SSH 傳輸或向終端輸入指令。只比對上述 OpenSSH 金鑰設定，不支援 ProxyJump、互動密碼、需互動輸入的 MFA 或非 Linux 遠端。額外連線會留下登入紀錄。僅在允許額外連線的主機上使用。
 - 主程式沒有提供 HWND 與分頁的直接對照。依父程序、唯一視窗標題、SSH 節點名稱與設定的端點比對。名稱相同、單一節點有多個終端、分割窗格、隱私遮罩或分頁更名時可能隱藏。請勿把其他分頁改成相同名稱。用節點、連線及終端 ID 分開存放 60 秒歷史。長時間無資料會隱藏。
-- 預設右上角浮層為 282 × 150 實體像素，背景透明可調，把手以外的區域可穿透點擊，不占用終端版面。磁碟顯示根目錄或 df 列出的 /dev 掛載點。網路速率加總非 lo 介面，虛擬網卡可能重複計算。Windows 高 DPI、多螢幕和原生 Windows 主程式整合尚未實測。
+- 預設右上角浮層為 282 × 150 實體像素，背景透明可調，把手和磁碟箭頭以外的區域可穿透點擊，不占用終端版面。磁碟顯示根目錄或 df 列出的 /dev 掛載點。網路速率加總非 lo 介面，虛擬網卡可能重複計算。Windows 高 DPI、多螢幕和原生 Windows 主程式整合尚未實測。
 - beta.2 的 hostTools.runExtension 在 Linux 測試中兩次逾時，這一版沒有請求 host_tools.custom.execute。Windows 版本使用系統 OpenSSH，請留意本機程序的作業系統權限。
 
 ## 0.1.0 歷史測試

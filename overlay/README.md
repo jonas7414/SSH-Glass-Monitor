@@ -4,7 +4,7 @@
 
 Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.2 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.2/SSH-Glass-0.2.2-Windows-x64.zip)
+[Download v0.2.3 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.3/SSH-Glass-0.2.3-Windows-x64.zip)
 
 ![Earlier 0.2.0 settings on Linux beta.2, before automatic key selection](evidence/reopened.png)
 
@@ -16,6 +16,14 @@ Monitor Linux CPU, memory, network traffic and disk usage in a click-through ove
 4. Select **SSH host**. SSH key selection is automatic. Only a custom known_hosts path is optional. Click **Load disks**, select **Disk** and set **Overlay opacity** (10–100%, shared by all hosts). Click **Save and monitor**, then switch back to the terminal. Repeat for each host. Use **Stop monitoring** to remove a saved profile.
 
 **Beta.2 import issue** — Import Package recognized the ZIP preview but stalled on Install in both Linux tests. Use the directory method above. Upgrading from 0.1.0 requires selecting your hosts again. The plugin ignores the old hud.json.
+
+## Switch disks on the overlay
+
+With two or more eligible mount points, click the arrow before **Disk**. The menu shows usage and checks the selected path. Choosing a row updates the display immediately and saves the selection for this profile. No additional SSH login is needed. Sampling continues while the native menu is open and the overlays repaint when it closes.
+
+The list refreshes with each sample. It includes the root filesystem and mounts backed by /dev devices. With one mount the arrow disappears. Only the arrow and drag handle intercept clicks.
+
+![Win32 test windows showing one mount on the left and three on the right](evidence/disk-menu.png)
 
 ## Move the overlay
 

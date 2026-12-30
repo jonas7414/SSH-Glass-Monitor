@@ -1,6 +1,8 @@
 // All HWND and GDI resources live on this thread. The protocol thread never calls Win32.
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
+#[path = "win_disk.rs"]
+mod disk_menu;
 #[path = "win_grip.rs"]
 mod grip;
 use std::{
@@ -83,9 +85,10 @@ unsafe extern "system" fn handler(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     }
 }
 struct Hud {
+    arrow: HWND,
     grip: HWND,
     h: HWND,
-    stamp: Option<(Instant, u8, String, String)>,
+    stamp: Option<(Instant, u8, String, String, bool)>,
     pos: (i32, i32),
 }
 impl Drop for Hud {
@@ -111,7 +114,7 @@ unsafe fn run_ui(shared: Shared) {
         lpszClassName: class,
         ..zeroed()
     };
-    if RegisterClassW(&wc) == 0 || !grip::register(module) {
+    if RegisterClassW(&wc) == 0 || !grip::register(module) || !disk_menu::register(module) {
         return;
     }
     let mut offsets = HashMap::new();
@@ -122,6 +125,7 @@ unsafe fn run_ui(shared: Shared) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        disk_menu::handle_click(&huds, &shared);
         let mut all = Windows { pid, list: vec![] };
         EnumWindows(Some(collect), &mut all as *mut _ as isize);
         let mut keep = HashSet::new();
@@ -145,7 +149,13 @@ unsafe fn run_ui(shared: Shared) {
                 if time.elapsed() > Duration::from_secs(10) {
                     continue;
                 }
-                let stamp = (*time, state.alpha, title.clone(), series.disk.clone());
+                let stamp = (
+                    *time,
+                    state.alpha,
+                    title.clone(),
+                    series.disk(),
+                    series.disks.len() > 1,
+                );
                 let change = huds
                     .get(owner)
                     .is_none_or(|hud| hud.stamp.as_ref() != Some(&stamp));
@@ -169,6 +179,7 @@ unsafe fn run_ui(shared: Shared) {
                     null(),
                 );
                 Hud {
+                    arrow: null_mut(),
                     grip: grip::create(module, h),
                     h,
                     stamp: None,
@@ -178,14 +189,16 @@ unsafe fn run_ui(shared: Shared) {
             if hud.h.is_null() || IsWindow(hud.h) == 0 {
                 continue;
             }
+            let multiple = stamp.4;
             if let Some(points) = points {
-                if !paint(hud.h, pos, &points, stamp.1, title, &stamp.3) {
+                if !paint(hud.h, pos, &points, stamp.1, title, &stamp.3, multiple) {
                     continue;
                 }
                 hud.stamp = Some(stamp);
                 hud.pos = pos;
                 ShowWindow(hud.h, SW_SHOWNOACTIVATE);
                 grip::move_to(hud.grip, pos);
+                disk_menu::place(hud, module, multiple);
             } else if hud.pos != pos
                 && SetWindowPos(
                     hud.h,
@@ -199,6 +212,7 @@ unsafe fn run_ui(shared: Shared) {
             {
                 hud.pos = pos;
                 grip::move_to(hud.grip, pos);
+                disk_menu::place(hud, module, multiple);
             }
             keep.insert(*owner);
         }
@@ -235,6 +249,7 @@ unsafe fn paint(
     alpha: u8,
     name: &str,
     disk: &str,
+    multiple: bool,
 ) -> bool {
     let dc = CreateCompatibleDC(null_mut());
     if dc.is_null() {
@@ -312,8 +327,19 @@ unsafe fn paint(
         SelectObject(dc, oldpen);
         DeleteObject(pen);
     }
-    label(dc, 14, 122, 0xe4daca, "Disk");
-    label(dc, 62, 122, 0xffffff, disk);
+    let x = if multiple { 32 } else { 14 };
+    label(dc, x, 122, 0xe4daca, "Disk");
+    let short = if disk.chars().count() > 24 {
+        let suffix = disk.chars().rev().take(12).collect::<Vec<_>>();
+        format!(
+            "{}…{}",
+            disk.chars().take(11).collect::<String>(),
+            suffix.into_iter().rev().collect::<String>()
+        )
+    } else {
+        disk.to_owned()
+    };
+    label(dc, x + 42, 122, 0xffffff, &short);
     GdiFlush();
     // Convert GDI's black background into premultiplied translucent navy.
     for (n, px) in pixels.iter_mut().enumerate() {

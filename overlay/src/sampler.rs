@@ -39,7 +39,10 @@ pub fn sync(shared: &Shared, workers: &mut HashMap<Key, Worker>, tree: &Value, c
         if !matches(node, c) {
             return false;
         }
-        configs.insert(k.clone(), c.clone());
+        // A mount change only selects a row from the current sample.
+        let mut transport = c.clone();
+        transport.as_object_mut().unwrap().remove("mount");
+        configs.insert(k.clone(), transport);
         true
     });
     let mut wanted = HashSet::new();
@@ -80,7 +83,7 @@ fn spawn(shared: Shared, key: Key, cfg: Value) -> io::Result<Worker> {
         .stderr(Stdio::null())
         .spawn()?;
     let mut stream = io::BufReader::new(child.stdout.take().unwrap());
-    let mount = cfg["mount"].as_str().unwrap_or("/").to_string();
+
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let mut lines = Vec::new();
@@ -111,7 +114,7 @@ fn spawn(shared: Shared, key: Key, cfg: Value) -> io::Result<Worker> {
                 break;
             }
             let series = s.stats.entry(key.clone()).or_default();
-            series.update(&lines, &mount);
+            series.update(&lines);
             lines.clear();
         }
     });

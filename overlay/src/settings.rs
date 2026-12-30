@@ -172,6 +172,48 @@ impl Settings {
         }
         self.render()
     }
+    // Apply menu selections only to the current session, and batch simultaneous
+    // changes into one verified storage write. Never hold the lock during I/O.
+    pub fn sync_disks(&mut self, shared: &Shared) -> io::Result<()> {
+        if self.pending.is_some() {
+            return Ok(());
+        }
+        let mut changes = vec![];
+        {
+            let mut state = shared.lock().unwrap();
+            let State { targets, stats, .. } = &mut *state;
+            for (name, key) in targets {
+                let series = stats.entry(key.clone()).or_default();
+                let saved = self.saved["hosts"][name.as_str()]["mount"]
+                    .as_str()
+                    .unwrap_or("/");
+                if let Some(path) = series
+                    .choice
+                    .take()
+                    .filter(|path| series.disks.contains_key(path) && path != saved)
+                {
+                    changes.push((name.clone(), path));
+                } else if series.mount != saved {
+                    series.mount = saved.to_owned();
+                }
+            }
+        }
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let mut cfg = self.saved.clone();
+        for (name, path) in changes {
+            cfg["hosts"][&name]["mount"] = json!(path);
+            if self.selected == name && sampler::matches(&self.draft, &cfg["hosts"][&name]) {
+                self.draft["mount"] = json!(path);
+                if !self.disks.contains(&path) {
+                    self.disks.push(path);
+                }
+            }
+        }
+        self.save(cfg)?;
+        self.render()
+    }
     fn render(&mut self) -> io::Result<()> {
         let mut controls = vec![];
         if !self.ready && self.notice.is_empty() {
@@ -365,6 +407,38 @@ mod tests {
         assert!(s.draft["identityFile"].is_null());
         assert_eq!(s.draft["mount"], "/");
     }
+    #[test]
+    fn menu_change_is_scoped_and_persisted_after_verification() {
+        let shared = Shared::default();
+        let key = Key {
+            node: "n".into(),
+            session: "s".into(),
+            connection: "c".into(),
+        };
+        let mut s = Settings {
+            saved: json!({"hosts":{"alpha":{"mount":"/"},"beta":{"mount":"/"}},"opacity":75}),
+            ..Settings::default()
+        };
+        {
+            let mut state = shared.lock().unwrap();
+            state.targets.insert("beta".into(), key.clone());
+            let series = state.stats.entry(key).or_default();
+            series.disks.insert("/".into(), "47%".into());
+            series.disks.insert("/data".into(), "84%".into());
+            series.choose("/data".into());
+        }
+        s.sync_disks(&shared).unwrap();
+        let written = s.pending.clone().unwrap();
+        assert_eq!(written["hosts"]["beta"]["mount"], "/data");
+        assert_eq!(written["hosts"]["alpha"]["mount"], "/");
+        assert_eq!(s.saved["hosts"]["beta"]["mount"], "/");
+        s.response("verify-0", &json!({"status":"ok","value":written}))
+            .unwrap();
+        s.sync_disks(&shared).unwrap();
+        assert_eq!(s.saved, written);
+        assert!(s.pending.is_none());
+    }
+
     #[test]
     fn save_requires_matching_readback() {
         let mut s = Settings::default();
