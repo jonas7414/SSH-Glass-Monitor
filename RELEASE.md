@@ -1,13 +1,16 @@
-**SSH Glass Monitor 0.2.11** for Windows x64 and OxideTerm 2.7.0-beta.2 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.11/README.zh-TW.md)
+**SSH Glass Monitor 0.2.12** for Windows x64 and OxideTerm 2.7.0-beta.2 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.12/README.zh-TW.md)
 
-Open two terminals on the same SSH node and choose **Split & window → Move to New Window**. Both windows now show a monitor. Drag the six-dot handle to move each card independently.
+Open **SSH Glass → Settings** and select a host. Under **System details**, choose which readings to show.
 
-- The windows share one monitoring SSH connection, readings, poll interval and disk selection.
-- Detaching a tab immediately shows the existing history. **Return to Main Window** keeps the original chart running.
-- Separate SSH nodes keep separate histories. Use unique profile names. If OxideTerm reports fewer terminals than visible panes, the plugin hides ambiguous cards.
+- **Uptime and boot time** displays elapsed time and the server’s local boot time with its UTC offset.
+- **Load average** shows the 1, 5 and 15 minute averages.
+- **Logged-in users** counts distinct accounts reported by `who` and displays up to two names. The plugin runs `who` only when enabled. Hosts without login records can report zero.
 
-![One host and two independently positioned cards in Win32 test windows under Wine](https://raw.githubusercontent.com/jonas7414/SSH-Glass-Monitor/v0.2.11/overlay/evidence/same-server-drag.png)
+The settings tab previews your changes with sample data. Click **Preview actual size** for a draggable Windows card, then **Save & monitor** to apply your choices to all windows for that host. The options start off and preserve chart history when changed.
+
+![Actual-size preview with sample data under Wine](https://raw.githubusercontent.com/jonas7414/SSH-Glass-Monitor/v0.2.12/overlay/evidence/preview-details.png)
+![Live readings over SSH in a Win32 test window under Wine](https://raw.githubusercontent.com/jonas7414/SSH-Glass-Monitor/v0.2.12/overlay/evidence/live-details.png)
 
 **Upgrade** by disabling the plugin and extracting the Windows ZIP into the existing `io.github.oxide-hud` folder under **Plugin Manager → Installed → Open Directory**. Refresh and enable the plugin. Existing settings carry over. Beta.2 ZIP import can stall.
 
-We tested [detached tabs in stock Linux beta.2](https://raw.githubusercontent.com/jonas7414/SSH-Glass-Monitor/v0.2.11/overlay/evidence/same-server-linux.png) with a bridge forwarding live session data to the Windows plugin under Wine. During a 1-second polling test, the intervals across detaching and docking were 0.982 s and 0.990 s. Native Windows end-to-end verification with OxideTerm is pending.
+We tested the [settings tab](https://raw.githubusercontent.com/jonas7414/SSH-Glass-Monitor/v0.2.12/overlay/evidence/settings-details.png) in stock Linux beta.2 through a bridge to the Windows plugin under Wine. Win32 test windows verified independent host settings, shared readings across detached windows and changes without reconnecting. Native Windows end-to-end verification with OxideTerm is pending.

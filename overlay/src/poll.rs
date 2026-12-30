@@ -39,7 +39,6 @@ impl PollInterval {
         Duration::from_secs(self.0 * 20)
     }
 
-    #[cfg(any(windows, test))]
     pub fn chart_label(self) -> String {
         let secs = self.chart_window().as_secs();
         match (secs / 60, secs % 60) {

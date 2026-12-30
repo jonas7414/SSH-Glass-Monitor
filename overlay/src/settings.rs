@@ -2,6 +2,7 @@ use super::*;
 use std::collections::BTreeMap;
 const PAGE_SIZE: usize = 8;
 const TAB: &str = "glass-settings";
+pub const TITLE: &str = "SSH Glass Settings";
 const PANEL: &str = "glass-panel";
 const KEY: &str = "glassProfiles";
 const ID: &str = "io.github.oxide-hud";
@@ -49,6 +50,32 @@ fn readout(id: &str, icon: &str, value: &str) -> Value {
     item
 }
 
+#[derive(Clone, PartialEq)]
+pub struct Preview {
+    pub fields: details::Fields,
+    pub mount: String,
+    pub poll: PollInterval,
+    pub opacity: u64,
+}
+
+impl Preview {
+    fn layout(&self) -> String {
+        let mount = if self.mount.chars().count() > 9 {
+            format!("{}…", self.mount.chars().take(8).collect::<String>())
+        } else {
+            self.mount.clone()
+        };
+        let mut text = format!(
+            "● Preview           Last {:>6}\nCPU     23.4%     ▁▂▄▃▂▅▆▃▂▃▂▂\nRAM     56.7%     ▃▃▃▄▄▄▄▄▄▄▄▄\nRX   1.2 MiB/s    ▁▆▂▂▃▂▁▂▁▄▂▃\nTX    82 KiB/s    ▂▁▃▂▁▁▅▂▃▁▁▂\nDisk  {mount:<9}  ██████░░░░ 62%",
+            self.poll.chart_label()
+        );
+        for (name, value) in self.fields.example() {
+            text.push_str(&format!("\n{name:<8}{value:>23}"));
+        }
+        text
+    }
+}
+
 #[derive(Default)]
 pub struct Settings {
     pub saved: Value,
@@ -64,6 +91,7 @@ pub struct Settings {
     verify: usize,
     page: usize,
     ready: bool,
+    actual_size: bool,
 }
 impl Settings {
     pub fn start(&mut self) -> io::Result<()> {
@@ -103,6 +131,20 @@ impl Settings {
         }
         self.draft = draft;
         self.notice = String::new();
+    }
+
+    fn preview(&self) -> Preview {
+        Preview {
+            fields: details::Fields::for_host(&self.draft),
+            mount: self.draft["mount"].as_str().unwrap_or("/").to_owned(),
+            poll: PollInterval::for_host(&self.draft),
+            opacity: self.opacity,
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn sync_preview(&self, shared: &Shared) {
+        shared.lock().unwrap().preview = self.actual_size.then(|| self.preview());
     }
     pub fn response(&mut self, id: &str, r: &Value) -> io::Result<()> {
         if id == "load-glass" && !self.ready {
@@ -301,6 +343,28 @@ impl Settings {
         json!({"kind":"columns","gap":"spacious","children":[connection,overlay]})
     }
 
+    fn appearance(&self) -> Value {
+        let mut fields = details::OPTIONS
+            .iter()
+            .map(|(id, label)| {
+                json!({"kind":"checkbox","id":id,"label":label,
+                "value":self.draft[*id] == true,"disabled":self.pending.is_some()})
+            })
+            .collect::<Vec<_>>();
+        if cfg!(windows) {
+            fields.push(json!({"kind":"row","children":[
+                {"kind":"button","id":"preview","label":if self.actual_size {"Hide preview"} else {"Preview actual size"},
+                    "icon":"eye","variant":"outline","size":"small","disabled":self.pending.is_some()}
+            ]}));
+        }
+        let preview = self.preview();
+        json!({"kind":"columns","gap":"spacious","children":[
+            {"kind":"card","label":"System details","gap":"normal","children":fields},
+            {"kind":"card","label":format!("Preview · Sample data · {}%",preview.opacity),
+                "gap":"compact","children":[{"kind":"code","text":preview.layout()}]}
+        ]})
+    }
+
     fn saved_profiles(&mut self) -> Option<Value> {
         let saved = self.saved["hosts"].as_object().filter(|m| !m.is_empty())?;
         // Each profile needs several controls. Limit each page to stay within
@@ -348,13 +412,16 @@ impl Settings {
         } else if self.ready {
             controls.push(self.editor());
         }
+        if self.ready {
+            controls.push(self.appearance());
+        }
         if !self.notice.is_empty() {
             controls.push(json!({"kind":"readout","id":"notice","icon":"info","text":self.notice}));
         }
         if let Some(saved) = self.saved_profiles() {
             controls.push(saved);
         }
-        let schema = json!({"kind":"form","componentVersion":1,"title":"SSH Glass Settings",
+        let schema = json!({"kind":"form","componentVersion":1,"title":TITLE,
             "description":"Verify the host key in OpenSSH before monitoring. SSH Glass uses a separate connection.",
             "sections":[{"id":"profiles","controls":controls}]});
         if self.last != schema {
@@ -397,6 +464,12 @@ impl Settings {
         }
         let value = p["value"].as_str().unwrap_or("");
         match (p["type"].as_str().unwrap_or(""), id) {
+            ("change", id) if details::OPTIONS.iter().any(|(key, _)| *key == id) => {
+                if let Some(checked) = p["value"].as_bool() {
+                    self.draft[id] = json!(checked);
+                }
+            }
+            ("click", "preview") => self.actual_size = !self.actual_size,
             ("change", "host") if self.hosts.contains_key(value) => self.select(value.into()),
             ("change", "disk")
                 if self.disks.iter().any(|m| m == value) && self.draft.is_object() =>
@@ -431,7 +504,9 @@ impl Settings {
                 }
                 .into();
             }
-            ("click", "save") if self.draft.is_object() && self.scan.is_none() => {
+            ("click", "save")
+                if self.draft.is_object() && !self.selected.is_empty() && self.scan.is_none() =>
+            {
                 if self.saved["hosts"][&self.selected].is_null()
                     && self.saved["hosts"]
                         .as_object()
@@ -444,6 +519,7 @@ impl Settings {
                 let mut cfg = self.saved.clone();
                 cfg["hosts"][&self.selected] = self.draft.clone();
                 cfg["opacity"] = json!(self.opacity);
+                self.actual_size = false;
                 self.save(cfg)?;
             }
             ("click", "prev") => self.page = self.page.saturating_sub(1),
@@ -470,6 +546,51 @@ mod tests {
     use super::*;
     fn change(s: &mut Settings, id: &str, value: &str) {
         s.event(&json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,"type":"change","controlId":id,"value":value}})).unwrap();
+    }
+
+    #[test]
+    fn details_preview_uses_draft_and_saves_only_the_selected_host() {
+        let a = json!({"label":"alpha","id":"1","host":"localhost","port":22,"username":"dev",
+            "terminalIds":["t"],"connectionId":"conn","connectionState":"active"});
+        let mut b = a.clone();
+        b["label"] = json!("beta");
+        b["id"] = json!("2");
+        let tree = json!([a, b]);
+        let saved = json!({"hosts":{"alpha":a,"beta":b},"opacity":70});
+        let mut s = Settings::default();
+        s.response("load-glass", &json!({"status":"ok","value":saved}))
+            .unwrap();
+        s.refresh(&tree).unwrap();
+        change(&mut s, "host", "beta");
+        change(&mut s, "showUsers", "true");
+        assert!(!s.preview().layout().contains("Users"));
+        for (i, (id, _)) in details::OPTIONS.iter().enumerate() {
+            s.event(&json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,"type":"change","controlId":id,"value":true}})).unwrap();
+            let control = &s.appearance()["children"][0]["children"][i];
+            assert_eq!(control["kind"], "checkbox");
+            assert_eq!(control["value"], true);
+        }
+        change(&mut s, "opacity", "85");
+        change(&mut s, "pollSeconds", "60");
+        let sample = s.preview().layout();
+        assert_eq!(s.preview().opacity, 85);
+        for expected in ["Uptime", "Boot", "Load avg", "Users", "alex, sam", "20m"] {
+            assert!(sample.contains(expected));
+        }
+        assert!(!sample.contains("localhost"));
+        s.event(&json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,"type":"click","controlId":"preview"}})).unwrap();
+        assert!(s.actual_size);
+        assert_eq!(s.saved, saved);
+        s.event(&json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,"type":"click","controlId":"save"}})).unwrap();
+        assert!(!s.actual_size);
+        let write = s.pending.clone().unwrap();
+        assert_eq!(write["hosts"]["alpha"], saved["hosts"]["alpha"]);
+        s.response("verify-0", &json!({"status":"ok","value":write}))
+            .unwrap();
+        change(&mut s, "host", "alpha");
+        assert!(s.preview().fields.example().is_empty());
+        change(&mut s, "host", "beta");
+        assert_eq!(s.preview().layout(), sample);
     }
 
     #[test]

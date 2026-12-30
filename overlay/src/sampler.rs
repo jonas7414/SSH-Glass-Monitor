@@ -1,10 +1,16 @@
 use super::*;
 use std::process::{Child, Command, Stdio};
+#[derive(Clone, Copy, PartialEq)]
+struct Sampling {
+    poll: PollInterval,
+    fields: details::Fields,
+}
+
 pub struct Worker {
     child: Child,
     config: Value,
-    poll: PollInterval,
-    changes: mpsc::Sender<PollInterval>,
+    sampling: Sampling,
+    changes: mpsc::Sender<Sampling>,
     last: Instant,
     heartbeats: mpsc::Receiver<()>,
 }
@@ -41,12 +47,24 @@ pub fn sync(shared: &Shared, workers: &mut HashMap<Key, Worker>, tree: &Value, c
         if !matches(node, c) {
             return false;
         }
-        // Disk selection and timing are local to the existing monitor.
+        // Changing the disk, cadence or detail rows must not restart SSH.
         let mut transport = c.clone();
         let fields = transport.as_object_mut().unwrap();
         fields.remove("mount");
         fields.remove("pollSeconds");
-        configs.insert(k.clone(), (transport, PollInterval::for_host(c)));
+        for (id, _) in details::OPTIONS {
+            fields.remove(id);
+        }
+        configs.insert(
+            k.clone(),
+            (
+                transport,
+                Sampling {
+                    poll: PollInterval::for_host(c),
+                    fields: details::Fields::for_host(c),
+                },
+            ),
+        );
         true
     });
     let mut visible = HashSet::new();
@@ -65,35 +83,35 @@ pub fn sync(shared: &Shared, workers: &mut HashMap<Key, Worker>, tree: &Value, c
     // Visibility gates new logins, including retries. Keep an existing sampler
     // across tab switches and splits while the configured connection stays active.
     workers.retain(|key, w| {
-        let Some((transport, poll)) = configs.get(key) else {
+        let Some((transport, sampling)) = configs.get(key) else {
             return false;
         };
         if transport != &w.config {
             return false;
         }
-        if *poll != w.poll {
-            if w.changes.send(*poll).is_err() {
+        if *sampling != w.sampling {
+            if w.changes.send(*sampling).is_err() {
                 return false;
             }
-            w.poll = *poll;
+            w.sampling = *sampling;
             w.last = Instant::now();
         }
         while w.heartbeats.try_recv().is_ok() {
             w.last = Instant::now()
         }
-        w.last.elapsed() < w.poll.worker_timeout()
+        w.last.elapsed() < w.sampling.poll.worker_timeout()
     });
     for key in visible {
         if workers.contains_key(&key) {
             continue;
         }
-        let (transport, poll) = configs.remove(&key).unwrap();
-        if let Ok(w) = spawn(shared.clone(), key.clone(), transport, poll) {
+        let (transport, sampling) = configs.remove(&key).unwrap();
+        if let Ok(w) = spawn(shared.clone(), key.clone(), transport, sampling) {
             workers.insert(key, w);
         }
     }
 }
-fn spawn(shared: Shared, key: Key, cfg: Value, poll: PollInterval) -> io::Result<Worker> {
+fn spawn(shared: Shared, key: Key, cfg: Value, sampling: Sampling) -> io::Result<Worker> {
     let mut child = ssh(&cfg)?
         .arg(include_str!("sample.sh").replace("\r\n", "\n"))
         .stdin(Stdio::piped())
@@ -105,15 +123,14 @@ fn spawn(shared: Shared, key: Key, cfg: Value, poll: PollInterval) -> io::Result
     let (changes, updates) = mpsc::channel();
     let (tx, rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
-        let mut interval = poll;
+        let mut current = sampling;
         let mut first = true;
         let mut lines = Vec::new();
         let mut buf = Vec::new();
         loop {
-            // A blank line triggers one sample on our dedicated SSH connection.
-            // Never send a path, a setting, or any input to the user's terminal.
+            // Send one fixed request on the dedicated monitoring connection.
             let sent = Instant::now();
-            if input.write_all(b"\n").is_err() {
+            if input.write_all(current.fields.tick()).is_err() {
                 break;
             }
             lines.clear();
@@ -142,10 +159,11 @@ fn spawn(shared: Shared, key: Key, cfg: Value, poll: PollInterval) -> io::Result
                 {
                     break;
                 }
-                s.stats
-                    .entry(key.clone())
-                    .or_default()
-                    .update(&lines, interval);
+                s.stats.entry(key.clone()).or_default().update(
+                    &lines,
+                    current.poll,
+                    current.fields,
+                );
             }
             // The first reading only establishes a baseline for rates. Get the
             // first usable point promptly, even on a 60-second profile.
@@ -153,12 +171,12 @@ fn spawn(shared: Shared, key: Key, cfg: Value, poll: PollInterval) -> io::Result
                 first = false;
                 Instant::now() + Duration::from_secs(1)
             } else {
-                sent + interval.period()
+                sent + current.poll.period()
             };
             loop {
                 match updates.recv_timeout(next.saturating_duration_since(Instant::now())) {
                     Ok(new) => {
-                        interval = new;
+                        current = new;
                         // Start the new cadence promptly without a burst.
                         next = sent + Duration::from_secs(1);
                     }
@@ -171,7 +189,7 @@ fn spawn(shared: Shared, key: Key, cfg: Value, poll: PollInterval) -> io::Result
     Ok(Worker {
         child,
         config: cfg,
-        poll,
+        sampling,
         changes,
         last: Instant::now(),
         heartbeats: rx,

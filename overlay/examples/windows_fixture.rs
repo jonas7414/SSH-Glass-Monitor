@@ -163,6 +163,10 @@ mod fixture {
                         "away" => {
                             SetWindowTextW(b, w!("Settings"));
                         }
+                        "preview" => {
+                            SetWindowTextW(b, w!("SSH Glass Settings"));
+                            InvalidateRect(b, null(), 1);
+                        }
                         "return" => {
                             SetWindowTextW(b, w!("beta"));
                         }

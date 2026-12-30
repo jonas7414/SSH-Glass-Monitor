@@ -116,14 +116,15 @@ pub unsafe fn position(
     owner: HWND,
     grip: HWND,
     rect: &RECT,
+    height: i32,
     offsets: &mut HashMap<HWND, (i32, i32)>,
 ) -> (i32, i32) {
     let right = rect.right - WIDTH;
     let top = rect.top;
     let min_y =
-        (48 * GetDpiForWindow(owner).max(96) as i32 / 96).min(rect.bottom - top - HEIGHT - 4);
+        (48 * GetDpiForWindow(owner).max(96) as i32 / 96).min(rect.bottom - top - height - 4);
     let max_x = right - rect.left - 4;
-    let max_y = rect.bottom - top - HEIGHT - 4;
+    let max_y = rect.bottom - top - height - 4;
     if !grip.is_null() && RESET.get() == grip {
         RESET.set(null_mut());
         offsets.remove(&owner);

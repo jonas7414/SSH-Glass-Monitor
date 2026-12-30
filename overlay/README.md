@@ -4,7 +4,7 @@
 
 Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, poll interval, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.11 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.11/SSH-Glass-0.2.11-Windows-x64.zip)
+[Download v0.2.12 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.12/SSH-Glass-0.2.12-Windows-x64.zip)
 
 ## Install on OxideTerm 2.7.0-beta.2
 
@@ -21,7 +21,23 @@ In **Connection**, select a host, choose **1, 2, 3, 5, 10, 15, 30 or 60 seconds*
 
 **Connection** and **Overlay** stack in narrow windows. **Saved hosts** lists eight profiles per page. Hover over a shortened name or path to see the full text. **Connected** means OxideTerm has a matching SSH session. **Stop** removes only that monitoring profile and leaves the SSH session open.
 
-![Settings on OxideTerm Linux beta.2 using a test build and simulated host data](evidence/settings.png)
+### System details and preview
+
+Select an **SSH host**, then choose any of the three **System details** options. All start off, including on existing profiles.
+
+| Option | What the card shows |
+| --- | --- |
+| **Uptime and boot time** | Elapsed time since boot and the server’s local boot date, time and UTC offset. |
+| **Load average** | Linux load averages over 1, 5 and 15 minutes, from left to right. These measure demand on the system and can exceed 1 even on a healthy multi-core host. |
+| **Logged-in users** | Distinct accounts reported by `who`, up to two names and a count of additional accounts. Multiple logins by one account count once. |
+
+The inline preview updates as you edit. On Windows, **Preview actual size** shows a draggable sample card with the selected theme, opacity, disk and chart range. Both previews use local sample data. Click **Save & monitor** to apply the options to all windows for this host. Changing these fields keeps your SSH connection and chart history.
+
+![SSH Glass Settings in stock OxideTerm Linux beta.2 with the sample preview](evidence/settings-details.png)
+
+![Actual-size preview with example data under Wine](evidence/preview-details.png) ![Live SSH readings in a Win32 test window under Wine](evidence/live-details.png)
+
+The plugin only runs `who` when **Logged-in users** is enabled. It does not send terminal names or source addresses. Some containers and SSH servers do not record logins, so `who` can report zero even with an open SSH session. An unavailable reading shows a dash.
 
 ## Monitoring and disk usage
 
@@ -95,7 +111,7 @@ We opened, detached and docked two terminals on stock Linux beta.2. A test bridg
 
 - The plugin starts a separate Windows OpenSSH connection for each visible, configured session. A fixed script reads `/proc` and `df` at the configured interval. The extra login may appear in server logs. The plugin does not read stored OxideTerm passwords or type into the terminal. Only the identity mapping described above is used. ProxyJump, interactive passwords and interactive MFA are unsupported.
 - OxideTerm does not expose a direct mapping from tabs to native window handles. The plugin matches the parent process, window title, node label and configured endpoint. It counts visible panes across windows against the terminal IDs on that node. Conflicting profile names, too few terminal IDs, privacy masking or renamed tabs can hide the overlay. Avoid naming unrelated tabs after SSH profiles.
-- The 282 × 150 pixel overlay keeps separate histories by SSH node and connection ID. Stale readings disappear. Disk usage covers the root filesystem and mounts backed by devices under `/dev`. Network rates sum all interfaces except `lo`, so virtual interfaces can double-count traffic.
+- The overlay measures 282 × 150 pixels by default and grows to 282 × 230 with all four detail rows. It keeps separate histories by SSH node and connection ID. Stale readings disappear. Disk usage covers the root filesystem and mounts backed by devices under `/dev`. Network rates sum all interfaces except `lo`, so virtual interfaces can double-count traffic.
 - The beta.2 `hostTools.runExtension` API timed out twice in Linux tests. This version uses system OpenSSH and does not request `host_tools.custom.execute`. Review native plugins carefully because they run with your local user permissions.
 
 ## Earlier 0.1.0 tests

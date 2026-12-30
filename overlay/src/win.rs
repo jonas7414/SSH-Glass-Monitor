@@ -92,6 +92,8 @@ unsafe extern "system" fn handler(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     }
 }
 struct Stamp {
+    details: details::Rows,
+    preview: Option<settings::Preview>,
     time: Instant,
     key: Key,
     title: String,
@@ -121,10 +123,60 @@ impl Drop for Hud {
 const CLASS: *const u16 = w!("OxideGlassV1");
 const PASSIVE: u32 = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
 const WIDTH: i32 = 282;
-const HEIGHT: i32 = 150;
+const BASE_HEIGHT: i32 = 150;
+const DETAIL_STEP: i32 = 20;
+impl Stamp {
+    fn height(&self) -> i32 {
+        BASE_HEIGHT + DETAIL_STEP * self.details.len() as i32
+    }
+
+    fn example(preview: &settings::Preview, theme: Theme, now: Instant) -> (Self, chart::Samples) {
+        // A fixed local timeline keeps the preview still and works even on
+        // machines that have been running for less than a full chart window.
+        let poll = preview.poll;
+        let samples = (0..=20)
+            .map(|i| {
+                let x = f64::from(i);
+                Sample {
+                    time: now + poll.period() * i,
+                    poll,
+                    values: if i == 20 {
+                        [23.4, 56.7, 1.2 * 1048576., 82. * 1024.]
+                    } else {
+                        [
+                            32. + 18. * x.sin(),
+                            48. + x * 0.45,
+                            120000. * (1. + x * 3. % 14.),
+                            15000. * (1. + x * 7. % 11.),
+                        ]
+                    },
+                }
+            })
+            .collect();
+        (
+            Self {
+                time: now + poll.chart_window(),
+                // Real SSH node and connection IDs are always non-empty.
+                key: Key {
+                    node: String::new(),
+                    connection: String::new(),
+                },
+                title: "Preview".into(),
+                alpha: (preview.opacity.clamp(10, 100) * 255 / 100) as u8,
+                mount: preview.mount.clone(),
+                disk: Some(Disk::percent(62)),
+                theme,
+                multiple: false,
+                details: preview.fields.example(),
+                preview: Some(preview.clone()),
+            },
+            samples,
+        )
+    }
+}
 impl Hud {
-    unsafe fn create(module: HINSTANCE, owner: HWND, pos: (i32, i32)) -> Option<Self> {
-        let layer = Layer::new(HEIGHT)?;
+    unsafe fn create(module: HINSTANCE, owner: HWND, pos: (i32, i32), height: i32) -> Option<Self> {
+        let layer = Layer::new(height)?;
         let h = CreateWindowExW(
             PASSIVE,
             CLASS,
@@ -133,7 +185,7 @@ impl Hud {
             pos.0,
             pos.1,
             WIDTH,
-            HEIGHT,
+            height,
             owner,
             null_mut(),
             module,
@@ -158,7 +210,7 @@ impl Hud {
         &mut self,
         module: HINSTANCE,
         pos: (i32, i32),
-        change: Option<(Stamp, chart::Samples)>,
+        change: Change,
         frame: Option<Instant>,
         restore: bool,
     ) -> bool {
@@ -168,6 +220,12 @@ impl Hud {
         let moved = self.pos != pos;
         let mut controls = first || moved || restore;
         if let Some((stamp, samples)) = change {
+            if self.layer.height != stamp.height() {
+                let Some(layer) = Layer::new(stamp.height()) else {
+                    return false;
+                };
+                self.layer = layer;
+            }
             if self.stamp.as_ref().is_some_and(|old| old.key != stamp.key) {
                 self.chart = chart::Chart::default();
             }
@@ -197,8 +255,13 @@ impl Hud {
             );
             self.stamp = Some(stamp);
         }
-        if full || frame.is_some() {
-            let now = frame.unwrap_or_else(Instant::now);
+        let stamp = self.stamp.as_ref().unwrap();
+        if full || (frame.is_some() && stamp.preview.is_none()) {
+            let now = if stamp.preview.is_some() {
+                stamp.time + Duration::from_millis(350)
+            } else {
+                frame.unwrap_or_else(Instant::now)
+            };
             let bg = self.layer.bg;
             repaint |= self.chart.draw(
                 now,
@@ -236,6 +299,70 @@ impl Hud {
         true
     }
 }
+type Change = Option<(Stamp, chart::Samples)>;
+fn snapshot(
+    state: &State,
+    raw: &str,
+    old_hud: Option<&Hud>,
+    now: Instant,
+) -> Option<(Change, Instant)> {
+    let old = old_hud.and_then(|hud| hud.stamp.as_ref());
+    if raw == settings::TITLE
+        && !state.targets.contains_key(raw)
+        && let Some(preview) = &state.preview
+    {
+        let changed = old.is_none_or(|stamp| {
+            stamp.preview.as_ref() != Some(preview) || stamp.theme != state.theme
+        });
+        return Some((
+            changed.then(|| Stamp::example(preview, state.theme, now)),
+            now,
+        ));
+    }
+    let previous = old_hud.zip(old).and_then(|(hud, stamp)| {
+        (state.targets.get(&stamp.title) == Some(&stamp.key))
+            .then_some((stamp.title.as_str(), hud.confirmed_at))
+    });
+
+    let (title, confirmed_at) = state.titles.for_hud(raw, now, previous)?;
+    let key = state.targets.get(title)?;
+    let series = state.stats.get(key)?;
+    let last = series.points.back()?;
+    let time = last.time;
+    if time.elapsed() > last.poll.stale_after() {
+        return None;
+    }
+    let (mount, disk) = series.disk();
+    let changed = old.is_none_or(|stamp| {
+        stamp.time != time
+            || stamp.key != *key
+            || stamp.alpha != state.alpha
+            || stamp.title != title
+            || stamp.mount != mount
+            || stamp.disk != disk
+            || stamp.theme != state.theme
+    });
+    let change = changed.then(|| {
+        (
+            Stamp {
+                preview: None,
+                details: series.details.clone(),
+                time,
+                key: key.clone(),
+                title: title.to_owned(),
+                alpha: state.alpha,
+                mount: mount.into(),
+                disk,
+                theme: state.theme,
+                multiple: series.disks.len() > 1,
+            },
+            series.chart_samples(),
+        )
+    });
+
+    Some((change, confirmed_at))
+}
+
 unsafe fn run_ui(shared: Shared) {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     let pid = parent();
@@ -255,6 +382,7 @@ unsafe fn run_ui(shared: Shared) {
     let mut menu = disk_menu::Menu::default();
     let mut hover = tip::Hover::default();
     let mut offsets = HashMap::new();
+    let mut preview_offsets = HashMap::new();
     let mut huds = HashMap::<HWND, Hud>::new();
     let timer = pace::Timer::new();
     let mut watch = pace::WindowWatch::new(pid);
@@ -263,6 +391,7 @@ unsafe fn run_ui(shared: Shared) {
     let mut keep = HashSet::new();
     let mut next_frame = Instant::now();
     let mut wake = next_frame;
+    let mut animating = false;
     loop {
         let mut msg = zeroed();
         while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -274,8 +403,8 @@ unsafe fn run_ui(shared: Shared) {
         }
 
         let now = Instant::now();
-        if now < wake && !(huds.is_empty() && watch.pending()) {
-            timer.wait(wake - now, !huds.is_empty());
+        if now < wake && (animating || !(watch.pending() || grip::active())) {
+            timer.wait(wake - now, animating);
             continue;
         }
         let frame = cadence::due(&mut next_frame, now).then_some(now);
@@ -290,73 +419,54 @@ unsafe fn run_ui(shared: Shared) {
             let shown = all.list.iter().map(|(_, title, _)| title.clone()).collect();
             shared.lock().unwrap().titles.set_windows(shown);
             offsets.retain(|h, _| IsWindow(*h) != 0);
+            preview_offsets.retain(|h, _| IsWindow(*h) != 0);
         }
         keep.clear();
+        animating = false;
         for (owner, raw, p) in &all.list {
-            let (change, confirmed_at) = {
-                let state = shared.lock().unwrap();
-                let old_hud = huds.get(owner);
-                let old = old_hud.and_then(|hud| hud.stamp.as_ref());
-                let previous = old_hud.zip(old).and_then(|(hud, stamp)| {
-                    (state.targets.get(&stamp.title) == Some(&stamp.key))
-                        .then_some((stamp.title.as_str(), hud.confirmed_at))
-                });
-                let Some((title, confirmed_at)) = state.titles.for_hud(raw, now, previous) else {
-                    continue;
-                };
-                let Some(key) = state.targets.get(title) else {
-                    continue;
-                };
-                let Some(series) = state.stats.get(key) else {
-                    continue;
-                };
-                let Some(last) = series.points.back() else {
-                    continue;
-                };
-                let time = last.time;
-                if time.elapsed() > last.poll.stale_after() {
-                    continue;
-                }
-                let (mount, disk) = series.disk();
-                let changed = old.is_none_or(|stamp| {
-                    stamp.time != time
-                        || stamp.key != *key
-                        || stamp.alpha != state.alpha
-                        || stamp.title != title
-                        || stamp.mount != mount
-                        || stamp.disk != disk
-                        || stamp.theme != state.theme
-                });
-                let change = changed.then(|| {
-                    (
-                        Stamp {
-                            time,
-                            key: key.clone(),
-                            title: title.to_owned(),
-                            alpha: state.alpha,
-                            mount: mount.into(),
-                            disk,
-                            theme: state.theme,
-                            multiple: series.disks.len() > 1,
-                        },
-                        series.chart_samples(),
-                    )
-                });
-                (change, confirmed_at)
+            let old_hud = huds.get(owner);
+            let Some((change, confirmed_at)) = snapshot(&shared.lock().unwrap(), raw, old_hud, now)
+            else {
+                continue;
             };
-            let pos = match huds.get(owner) {
-                Some(hud) if !scan && !grip::active() => hud.pos,
+            let stamp = change
+                .as_ref()
+                .map(|(stamp, _)| stamp)
+                .or_else(|| old_hud.and_then(|hud| hud.stamp.as_ref()))
+                .unwrap();
+            let height = stamp.height();
+            if p.bottom - p.top < height + 8 {
+                continue;
+            }
+            let is_preview = stamp.preview.is_some();
+            let pos = match old_hud {
+                Some(hud)
+                    if !scan
+                        && !grip::active()
+                        && hud.layer.height == height
+                        && hud
+                            .stamp
+                            .as_ref()
+                            .is_some_and(|s| s.preview.is_some() == is_preview) =>
+                {
+                    hud.pos
+                }
                 previous => grip::position(
                     *owner,
                     previous.map_or(null_mut(), |h| h.grip),
                     p,
-                    &mut offsets,
+                    height,
+                    if is_preview {
+                        &mut preview_offsets
+                    } else {
+                        &mut offsets
+                    },
                 ),
             };
             let hud = match huds.entry(*owner) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
-                    let Some(h) = Hud::create(module, *owner, pos) else {
+                    let Some(h) = Hud::create(module, *owner, pos, height) else {
                         continue;
                     };
                     e.insert(h)
@@ -375,13 +485,18 @@ unsafe fn run_ui(shared: Shared) {
             if !hud.update(module, pos, change, frame, restore) {
                 continue;
             }
+            animating |= !is_preview;
             keep.insert(*owner);
         }
         huds.retain(|o, _| keep.contains(o));
         menu.update(&huds, &shared, module);
         hover.update(&huds, &menu, module, now);
+        animating |= grip::dragging();
         wake = if huds.is_empty() {
             now + Duration::from_millis(200)
+        } else if !animating {
+            // Static preview only. Avoid the high-resolution animation timer.
+            now + Duration::from_millis(80)
         } else if grip::dragging() {
             next_frame.min(now + Duration::from_millis(12))
         } else {
@@ -551,6 +666,12 @@ unsafe fn labels(dc: HDC, last: &Sample, stamp: &Stamp) {
         stamp.disk.map(|d| d.pct),
         false,
     );
+    for (index, (name, value)) in stamp.details.iter().enumerate() {
+        let y = meter::CENTER as i32 + (index as i32 + 1) * DETAIL_STEP;
+        let split = if *name == "Boot" { 64 } else { 88 };
+        text(dc, 14, split, y, theme.muted, name, DT_LEFT);
+        text(dc, split, WIDTH - 13, y, theme.text, value, DT_RIGHT);
+    }
 }
 
 unsafe fn anchor(h: HWND, (x, y): (i32, i32), parent_height: i32, height: i32) -> (i32, i32) {

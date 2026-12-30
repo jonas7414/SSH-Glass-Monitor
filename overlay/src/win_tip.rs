@@ -45,7 +45,7 @@ unsafe fn target<'a>(
             continue;
         }
         let stamp = hud.stamp.as_ref()?;
-        let (pos, height) = menu.span(owner, hud.pos);
+        let (pos, height) = menu.span(owner, hud.pos, hud.layer.height);
         return Some(Target {
             parent: hud.h,
             key: &stamp.key,

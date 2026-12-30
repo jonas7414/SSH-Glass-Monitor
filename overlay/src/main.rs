@@ -9,6 +9,7 @@ use std::{
 mod cadence;
 #[cfg(any(windows, test))]
 mod chart;
+mod details;
 mod disk;
 use disk::Disk;
 mod identity;
@@ -44,6 +45,7 @@ struct Sample {
 struct Series {
     prev: Option<[f64; 5]>,
     points: VecDeque<Sample>,
+    details: details::Rows,
     disks: BTreeMap<String, Disk>,
     mount: String,
     choice: Option<String>,
@@ -66,10 +68,18 @@ impl Series {
             self.choice = Some(mount);
         }
     }
-    fn update(&mut self, lines: &[String], poll: PollInterval) -> Option<()> {
+    fn update(
+        &mut self,
+        lines: &[String],
+        poll: PollInterval,
+        fields: details::Fields,
+    ) -> Option<()> {
         let mut a = HashMap::new();
         let mut disks = BTreeMap::new();
         for line in lines {
+            if line.starts_with("B ") || line.starts_with("L ") || line.starts_with("U ") {
+                continue;
+            }
             if let Some(row) = line.strip_prefix("D ") {
                 if let Some((mount, disk)) = disk::parse(row) {
                     disks.insert(mount.to_owned(), disk);
@@ -111,6 +121,7 @@ impl Series {
             self.points.clear();
             return None;
         }
+        self.details = fields.rows(lines);
         self.push_sample(Sample {
             time: Instant::now(),
             poll,
@@ -155,6 +166,8 @@ impl Series {
 type Shared = Arc<Mutex<State>>;
 #[derive(Default)]
 struct State {
+    #[cfg(windows)]
+    preview: Option<settings::Preview>,
     titles: titles::Titles,
     targets: HashMap<String, Key>,
     stats: HashMap<Key, Series>,
@@ -285,6 +298,8 @@ fn run() -> io::Result<()> {
             } else {
                 ui.response(id, r)?;
             }
+            #[cfg(windows)]
+            ui.sync_preview(&shared);
             continue;
         }
         if p["type"] == "hostCallProgress" {
@@ -321,6 +336,8 @@ fn run() -> io::Result<()> {
                     theme_id = settings::request_theme(theme_seq)?;
                 } else {
                     ui.event(&k["event"])?;
+                    #[cfg(windows)]
+                    ui.sync_preview(&shared);
                 }
                 json!({"received":k["event"]["name"]})
             }
@@ -389,8 +406,43 @@ mod tests {
                 "D 45% /".into(),
             ],
             PollInterval::default(),
+            details::Fields::default(),
         );
     }
+    #[test]
+    fn optional_readings_do_not_interrupt_charts() {
+        let mut s = Series::default();
+        read(&mut s, "C 100 30", "N 200 100", "T 12", "/");
+        read(&mut s, "C 200 70", "N 800 100", "T 15", "/");
+        let first = s.points[0].time;
+        let fields = details::Fields::for_host(&json!({
+            "showUptime":true, "showLoad":true, "showUsers":true
+        }));
+        s.update(
+            &[
+                "C 300 120",
+                "M 100 25",
+                "N 1100 400",
+                "T 18",
+                "B 2026-03-01 17:15 -0500",
+                "L 0.12 0.05 0.25",
+                "U 3 tom lee",
+                "D 60% /",
+            ]
+            .map(String::from),
+            PollInterval::default(),
+            fields,
+        )
+        .unwrap();
+        assert_eq!(s.details[1].1, "2026-03-01 17:15 -0500");
+        assert_eq!(s.details[3].1, "3 · tom, lee +1");
+        assert_eq!(s.points[1].values, [50., 75., 100., 100.]);
+        read(&mut s, "C 400 150", "N 1400 500", "T 21", "/");
+        assert!(s.details.is_empty());
+        assert_eq!(s.points.len(), 3);
+        assert_eq!(s.points[0].time, first);
+    }
+
     #[test]
     fn live_mounts_do_not_reset_samples_or_overwrite_missing_disk() {
         let mut s = Series::default();
@@ -413,6 +465,7 @@ mod tests {
             ]
             .map(String::from),
             PollInterval::default(),
+            details::Fields::default(),
         );
         assert_eq!(s.disks.len(), 1);
         assert_eq!(s.disk(), ("/", Some(Disk::percent(61))));
@@ -437,18 +490,18 @@ mod tests {
             "D 79% 10000 7500 2000 /backup pool",
         ]
         .map(String::from);
-        series.update(&frame, PollInterval::default());
+        series.update(&frame, PollInterval::default(), details::Fields::default());
         let capacity = |s: &Series| s.disk().1.unwrap().capacity;
         assert_eq!(capacity(&series).unwrap().available, 2000);
         frame[0] = "C 200 60".into();
         frame[3] = "T 15".into();
         frame[5] = "D 79% 10000 7501 1999 /backup pool".into();
-        series.update(&frame, PollInterval::default());
+        series.update(&frame, PollInterval::default(), details::Fields::default());
         assert_eq!(capacity(&series).unwrap().available, 1999);
         series.choose("/".into());
         assert_eq!(capacity(&series).unwrap().total, 1024);
         frame[4] = "D 50% - - - /".into();
-        series.update(&frame, PollInterval::default());
+        series.update(&frame, PollInterval::default(), details::Fields::default());
         assert_eq!(capacity(&series), None);
     }
 
@@ -468,10 +521,10 @@ mod tests {
             "D bad% /backup pool",
         ]
         .map(String::from);
-        series.update(&data, PollInterval::default());
+        series.update(&data, PollInterval::default(), details::Fields::default());
         assert_eq!(series.disk(), ("/backup pool", None));
         data[6] = "D 0% /backup pool".into();
-        series.update(&data, PollInterval::default());
+        series.update(&data, PollInterval::default(), details::Fields::default());
         assert_eq!(series.disk(), ("/backup pool", Some(Disk::percent(0))));
     }
 
@@ -485,7 +538,11 @@ mod tests {
                 format!("N {} {}", sec * 120, sec * 60),
                 format!("T {sec}"),
             ];
-            series.update(&frame, PollInterval::new(poll).unwrap())?;
+            series.update(
+                &frame,
+                PollInterval::new(poll).unwrap(),
+                details::Fields::default(),
+            )?;
             Some(series.points.back()?.values)
         };
         assert_eq!(sample(0, 60), None);

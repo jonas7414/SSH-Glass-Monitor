@@ -4,7 +4,7 @@
 
 用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、取樣間隔、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-[下載 Windows x64 v0.2.11](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.11/SSH-Glass-0.2.11-Windows-x64.zip)
+[下載 Windows x64 v0.2.12](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.12/SSH-Glass-0.2.12-Windows-x64.zip)
 
 ## 安裝到 OxideTerm 2.7.0-beta.2
 
@@ -21,7 +21,23 @@
 
 **Connection** 和 **Overlay** 在窄視窗會自動排成單欄。**Saved hosts** 每頁顯示 8 台主機。滑鼠移到縮短的名稱或路徑可查看全文。**Connected** 表示 OxideTerm 中有相符的 SSH 工作階段。按 **Stop** 只會移除該主機的監控設定，原有 SSH 連線會保留。
 
-![在 OxideTerm Linux beta.2 以測試版插件與模擬主機資料顯示的設定頁](evidence/settings.png)
+### 系統資訊與樣式預覽
+
+選好 **SSH host**，即可在 **System details** 個別勾選下列三項。新舊主機預設都關閉，保留原本的卡片大小。
+
+| 選項 | 浮窗顯示內容 |
+| --- | --- |
+| **Uptime and boot time** | 開機至今的運行時間，以及伺服器當地的開機日期、時間與 UTC 時差。 |
+| **Load average** | 從左到右依序為最近 1、5、15 分鐘的 Linux 平均負載。數字代表系統的工作需求，多核心主機即使負載超過 1 也可能運作正常。 |
+| **Logged-in users** | 依 `who` 統計登入帳號數，最多顯示兩個帳號名稱，其餘以 `+人數` 表示。同一帳號重複登入只算一次。 |
+
+勾選後，設定頁會立即更新預覽。在 Windows 按 **Preview actual size**，還能用可拖曳的原尺寸浮窗查看主題、不透明度、磁碟與曲線時間範圍。兩種預覽都使用本機範例資料。按 **Save & monitor** 後，同一主機的所有視窗會套用這些選項，沿用現有監控連線與曲線歷史。
+
+![原版 OxideTerm Linux beta.2 的設定頁與範例預覽](evidence/settings-details.png)
+
+![Wine 下的原尺寸範例預覽](evidence/preview-details.png) ![Wine 下的 Win32 測試視窗顯示實際 SSH 取樣](evidence/live-details.png)
+
+只有開啟 **Logged-in users** 才會執行 `who`，取樣時不傳送終端名稱或來源位址。部分容器與 SSH 伺服器不記錄登入資訊，即使已連線，`who` 仍可能回報 0 人。無法取得的欄位會顯示「—」。
 
 ## 監控浮窗與磁碟用量
 
@@ -95,7 +111,7 @@ Rust 原生插件透過 `sessions.read` 比對工作階段、`ui.write` 建立�
 
 - 每個符合設定的可見 SSH Session 透過 Windows OpenSSH 建立額外連線，執行 src/sample.sh 的固定命令，按設定的間隔讀取 `/proc` 與 `df`。沒有讀取 OxideTerm 密碼、共用其 SSH 傳輸或向終端輸入指令。只比對上述 OpenSSH 金鑰設定，不支援 ProxyJump、互動密碼、需互動輸入的 MFA 或非 Linux 遠端。額外連線會留下登入紀錄。僅在允許額外連線的主機上使用。
 - 主程式沒有提供 HWND 與分頁的直接對照。插件會比對父程序、視窗標題、SSH 節點名稱與設定的端點，並核對所有視窗的可見窗格總數與該節點的終端 ID 數量。節點名稱衝突、終端 ID 數量不足、隱私遮罩或分頁更名時可能隱藏卡片。請勿把其他分頁改成相同名稱。用 SSH 節點與連線 ID 分開存放歷史資料。長時間無資料會隱藏。
-- 預設右上角浮層為 282 × 150 實體像素，背景透明可調，把手和磁碟箭頭以外的區域可穿透點擊，不占用終端版面。磁碟顯示根目錄或 df 列出的 /dev 掛載點。網路速率加總非 lo 介面，虛擬網卡可能重複計算。Windows 高 DPI、多螢幕和原生 Windows 主程式整合尚未實測。
+- 右上角浮窗預設為 282 × 150 實體像素，開啟全部資訊後增高至 282 × 230。背景透明可調，把手和磁碟箭頭以外的區域可穿透點擊，不占用終端版面。磁碟顯示根目錄或 df 列出的 /dev 掛載點。網路速率加總非 lo 介面，虛擬網卡可能重複計算。Windows 高 DPI、多螢幕和原生 Windows 主程式整合尚未實測。
 - beta.2 的 hostTools.runExtension 在 Linux 測試中兩次逾時，這一版沒有請求 host_tools.custom.execute。Windows 版本使用系統 OpenSSH，請留意本機程序的作業系統權限。
 
 ## 0.1.0 歷史測試

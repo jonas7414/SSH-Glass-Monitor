@@ -4,7 +4,7 @@
 
 Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, poll interval, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.11 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.11/SSH-Glass-0.2.11-Windows-x64.zip) · [Checksums](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.11) · [Details and testing](overlay/README.md)
+[Download v0.2.12 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.12/SSH-Glass-0.2.12-Windows-x64.zip) · [Checksums](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.12) · [Details and testing](overlay/README.md)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="overlay/evidence/ssh-glass-capacity-dark.png">
@@ -30,7 +30,23 @@ In **Connection**, select a host, choose **1, 2, 3, 5, 10, 15, 30 or 60 seconds*
 
 **Connection** and **Overlay** stack in narrow windows. **Saved hosts** lists eight profiles per page. Hover over a shortened name or path to see the full text. **Connected** means OxideTerm has a matching SSH session. **Stop** removes only that monitoring profile and leaves the SSH session open.
 
-![Settings on OxideTerm Linux beta.2 using a test build and simulated host data](overlay/evidence/settings.png)
+### System details and preview
+
+Select an **SSH host**, then choose any of the three **System details** options. All start off, including on existing profiles.
+
+| Option | What the card shows |
+| --- | --- |
+| **Uptime and boot time** | Elapsed time since boot and the server’s local boot date, time and UTC offset. |
+| **Load average** | Linux load averages over 1, 5 and 15 minutes, from left to right. These measure demand on the system and can exceed 1 even on a healthy multi-core host. |
+| **Logged-in users** | Distinct accounts reported by `who`, up to two names and a count of additional accounts. Multiple logins by one account count once. |
+
+The inline preview updates as you edit. On Windows, **Preview actual size** shows a draggable sample card with the selected theme, opacity, disk and chart range. Both previews use local sample data. Click **Save & monitor** to apply the options to all windows for this host. Changing these fields keeps your SSH connection and chart history.
+
+![SSH Glass Settings in stock OxideTerm Linux beta.2 with the sample preview](overlay/evidence/settings-details.png)
+
+![Actual-size preview with example data under Wine](overlay/evidence/preview-details.png) ![Live SSH readings in a Win32 test window under Wine](overlay/evidence/live-details.png)
+
+The plugin only runs `who` when **Logged-in users** is enabled. It does not send terminal names or source addresses. Some containers and SSH servers do not record logins, so `who` can report zero even with an open SSH session. An unavailable reading shows a dash.
 
 ## Monitoring and disk usage
 

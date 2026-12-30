@@ -110,6 +110,7 @@ struct Popup {
     theme: Theme,
     pos: (i32, i32),
     hud_pos: (i32, i32),
+    hud_height: i32,
     dirty: bool,
 }
 impl Drop for Popup {
@@ -130,15 +131,15 @@ impl Drop for Popup {
 
 impl Menu {
     // Fit details around both cards, even when the menu opened above its HUD.
-    pub(super) fn span(&self, owner: HWND, pos: (i32, i32)) -> ((i32, i32), i32) {
+    pub(super) fn span(&self, owner: HWND, pos: (i32, i32), height: i32) -> ((i32, i32), i32) {
         if let Some(p) = &self.0
             && p.owner == owner
         {
             let top = pos.1.min(p.pos.1);
-            let bottom = (pos.1 + HEIGHT).max(p.pos.1 + p.height());
+            let bottom = (pos.1 + height).max(p.pos.1 + p.height());
             ((pos.0, top), bottom - top)
         } else {
-            (pos, HEIGHT)
+            (pos, height)
         }
     }
 
@@ -152,7 +153,7 @@ impl Menu {
             return None;
         }
         let (path, disk) = &p.items[p.first + (y / ROW) as usize];
-        let (pos, height) = self.span(p.owner, p.hud_pos);
+        let (pos, height) = self.span(p.owner, p.hud_pos, p.hud_height);
         Some(tip::Target {
             parent: p.h,
             path,
@@ -308,9 +309,10 @@ impl Popup {
             theme: stamp.theme,
             pos: (0, 0),
             hud_pos: hud.pos,
+            hud_height: hud.layer.height,
             dirty: true,
         };
-        p.pos = anchor(hud.h, hud.pos, HEIGHT, p.height());
+        p.pos = anchor(hud.h, hud.pos, hud.layer.height, p.height());
         if !p.paint() {
             return None;
         }
@@ -350,9 +352,10 @@ impl Popup {
             }
             self.sample = stamp.time;
         }
-        if hud.pos != self.hud_pos {
+        if hud.pos != self.hud_pos || hud.layer.height != self.hud_height {
             self.hud_pos = hud.pos;
-            self.pos = anchor(hud.h, hud.pos, HEIGHT, self.height());
+            self.hud_height = hud.layer.height;
+            self.pos = anchor(hud.h, hud.pos, self.hud_height, self.height());
             self.dirty = true;
         }
         if self.selected != stamp.mount || self.alpha != stamp.alpha || self.theme != stamp.theme {
