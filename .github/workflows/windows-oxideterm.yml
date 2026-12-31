@@ -56,6 +56,15 @@ jobs:
                   encoded = base64.b64encode(path.read_bytes()).decode()
                   for i in range(0, len(encoded), 3984):
                       print(f"::notice title=Screen-{name}-{i}::{encoded[i:i+3984]}")
+      - name: Preserve the final window in lossless format
+        if: success() && matrix.method == 'directory'
+        shell: python
+        run: |
+          import base64
+          from pathlib import Path
+          data = base64.b64encode(Path("evidence/window.webp").read_bytes()).decode()
+          for i in range(0, len(data), 3984):
+              print(f"::notice title=Screen-window-{i}::{data[i:i+3984]}")
       - uses: actions/upload-artifact@v4
         if: always()
         with:

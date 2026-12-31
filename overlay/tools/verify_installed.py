@@ -52,7 +52,7 @@ def capture(name, box=(302, 213, 978, 704)):
     buf = io.BytesIO()
     img = img.crop(box)
     img.thumbnail((760, 560))
-    img.quantize(28).save(buf, format="PNG", optimize=True)
+    img.quantize(48).save(buf, format="PNG", optimize=True)
     log(f"{name} {title(h)} {rect(h)}")
     data = base64.b64encode(buf.getvalue()).decode()
     for i in range(0, len(data), 3984):
@@ -175,8 +175,9 @@ def check_hud(app):
     u.FindWindowW.restype = wt.HWND
     images = []
     positions = []
-    for name, minimum in (("first", 4), ("later", 8)):
-        limit = time.monotonic() + 28
+    times = []
+    for name, minimum in (("first", 5), ("later", 17)):
+        limit = time.monotonic() + 55
         while time.monotonic() < limit:
             h = u.FindWindowW("OxideGlassV1", "SSH Glass")
             if len(samples) >= minimum and h and u.IsWindowVisible(h):
@@ -195,7 +196,11 @@ def check_hud(app):
         assert hud.ppid() == app.pid
         assert title(u.GetForegroundWindow()) == "Loopback"
         img = ImageGrab.grab(include_layered_windows=True)
+        times.append(time.monotonic())
         img.save(OUT / f"{name}.png")
+        if name == "later":
+            # A lossless full-window copy for the workflow check.
+            img.crop((0, 0, 1024, 720)).save(OUT / "window.webp", lossless=True, method=6)
         panel = img.crop(bounds)
         panel.save(OUT / f"{name}Card.png")
         images.append(panel)
@@ -208,11 +213,89 @@ def check_hud(app):
     assert value and chart, "No change in readings or chart"
     gaps = [round(b[0]-a[0], 2) for a, b in zip(samples, samples[1:])]
     log(f"Live HUD {positions[0]}, sample gaps {gaps}, numeric changes {value}, chart changes {chart}")
+    elapsed = times[1] - times[0]
+    log(f"Frames {elapsed:.2f} s apart. {len(samples)} SSH polls.")
+    assert 30 < elapsed < 46
+    summary(f"**Directory installation passed.** The released executable rendered a fixed-position overlay. "
+            f"Both values and charts changed over {elapsed:.2f} seconds. "
+            f"The local SSH endpoint returned live Windows counters for {len(samples)} polls.")
     (OUT / 'polls.json').write_text(json.dumps(samples, indent=2))
 
 
+def state():
+    path = DATA / "plugin-config.json"
+    config = json.loads(path.read_text()) if path.exists() else {}
+    return dict(directory=PLUGIN.exists(), manifest=(PLUGIN / 'plugin.json').is_file(),
+                binary=(PLUGIN / 'bin/oxide-hud.exe').is_file(),
+                registered="io.github.oxide-hud" in config.get("plugins", {}))
+
+
+def launch():
+    app = subprocess.Popen([EXE])
+    time.sleep(7)
+    if app.poll() is not None:
+        raise RuntimeError(f"Exit {app.returncode}")
+    h = u.GetForegroundWindow()
+    if title(h) != "OxideTerm":
+        raise RuntimeError("No foreground OxideTerm window")
+    u.MoveWindow(h, 0, 0, 1024, 720, True)
+    time.sleep(1)
+    return app
+
+
+def open_manager():
+    click(29, 194)
+    u.SetCursorPos(230, 645)
+    time.sleep(1)
+    assert title(u.GetForegroundWindow()) == "Plugin Manager"
+
+
+def import_test(app):
+    assert not any(state().values())
+    click(649, 283)
+    select_zip()
+    u.SetCursorPos(230, 645)
+    capture('preview')
+    click(890, 345)
+    u.SetCursorPos(225, 619)
+    for _ in range(30):
+        if (PLUGIN / "bin/oxide-hud.exe").exists():
+            break
+        time.sleep(1)
+    capture('install')
+    before = state()
+    log(f"After Install: {before}")
+    # The stalled installer has no cancel action. Restart only this runner's
+    # disposable OxideTerm instance to check for a persistent installation.
+    app.terminate()
+    app.wait(10)
+    time.sleep(1)
+    launch()
+    open_manager()
+    capture('restart')
+    after = state()
+    log(f"After restart: {after}")
+    (OUT / 'install.json').write_text(json.dumps(dict(before=before, after=after), indent=2))
+    if all(after.values()):
+        summary("ZIP import completed and survived restart.")
+    elif not any(before.values()) and not any(after.values()):
+        message = "ZIP import did not install the plugin after 30 seconds or after restart."
+        print("::warning title=OxideTerm 2.6.0 local ZIP import::" + message)
+        summary("**Direct installation failed.** " + message + " See preview, install and restart screenshots.")
+    else:
+        raise RuntimeError(f"Partial installation: {before} / {after}")
+
+
+def summary(message):
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as out:
+        print(message, file=out)
+
+
 def test():
-    log(f"Desktop {width}x{height}")
+    if os.environ.get("GITHUB_ACTIONS") != "true" or (width, height) != (1024, 768):
+        raise RuntimeError("Requires a clean 1024x768 hosted Windows desktop")
+    if any((DATA / name).exists() for name in ("settings.json", "connections.json", "plugin-config.json")):
+        raise RuntimeError("Refusing to overwrite existing user data")
     DATA.mkdir(exist_ok=True)
     settings = dict(version=1, general=dict(language="en", autoCheckUpdates=False),
                     onboardingCompleted=True, onboardingDisclaimerAccepted=True)
@@ -222,56 +305,25 @@ def test():
     if not DIRECT:
         with ZipFile(ZIP) as archive:
             archive.extractall(PLUGIN)
-    app = subprocess.Popen([EXE])
-    time.sleep(7)
-    if app.poll() is not None:
-        raise RuntimeError(f"Exit {app.returncode}")
-    h = u.GetForegroundWindow()
-    if title(h) == "OxideTerm":
-        u.MoveWindow(h, 0, 0, min(width, 1152), min(height-44, 720), True)
+    app = launch()
+    click(176, 661)  # Skip the 2.0 migration tour.
     time.sleep(1)
-    if title(h) != "OxideTerm":
-        raise RuntimeError("No foreground OxideTerm window")
-    if title(h) == "OxideTerm":
-        click(176, 661)
-        time.sleep(1)
-        click(29, 194)
-        u.SetCursorPos(230, 645)
-        if DIRECT:
-            assert not (PLUGIN / 'plugin.json').exists()
-            click(649, 283)
-            select_zip()
-            u.SetCursorPos(230, 645)
-            click(890, 345)
-            u.SetCursorPos(225, 619)
-            for _ in range(25):
-                if (PLUGIN / "plugin.json").exists():
-                    break
-                time.sleep(1)
-            capture('install')
-            def state():
-                path = DATA / "plugin-config.json"
-                config = json.loads(path.read_text()) if path.exists() else {}
-                return dict(directory=PLUGIN.exists(), manifest=(PLUGIN / 'plugin.json').is_file(),
-                            binary=(PLUGIN / 'bin/oxide-hud.exe').is_file(),
-                            registered="io.github.oxide-hud" in config.get("plugins", {}))
-            log(f"After Install: {state()}")
-            app.terminate()
-            app.wait(10)
-            time.sleep(1)
-            app = subprocess.Popen([EXE])
-            time.sleep(7)
-            log(f"After restart: {state()}")
-        else:
-            click(892, 439)
-            u.SetCursorPos(225, 619)
-            time.sleep(2)
-            click(442, 46)
-            time.sleep(1)
-            capture("recent", (304, 352, 948, 636))
-            click(427, 520)
-            u.SetCursorPos(151, 605)
-            check_hud(app)
+    open_manager()
+    if DIRECT:
+        import_test(app)
+        return
+    # Use the native power button to grant permissions on this clean runner.
+    click(892, 439)
+    u.SetCursorPos(225, 619)
+    time.sleep(2)
+    assert all(state().values())
+    capture('enabled', (270, 100, 985, 647))
+    click(442, 46)
+    time.sleep(1)
+    assert title(u.GetForegroundWindow()) == "OxideTerm"
+    click(427, 520)  # Open the saved loopback connection.
+    u.SetCursorPos(151, 605)
+    check_hud(app)
 
 
 if __name__ == "__main__":
