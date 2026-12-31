@@ -5,6 +5,7 @@ use std::{collections::VecDeque, time::Instant};
 
 pub type Samples = VecDeque<Sample>;
 pub const W: usize = 108;
+const _: () = assert!(W.is_multiple_of(4));
 const H: usize = 20;
 pub const LEFT: usize = 159;
 pub const TOP: usize = 32;
@@ -126,12 +127,25 @@ impl Chart {
                 let start = (TOP + STEP * index + row) * stride + LEFT;
                 let line = &mut pixels[start..start + W];
                 let src = row * W..(row + 1) * W;
-                for ((px, &x), &y) in line.iter_mut().zip(&a[src.clone()]).zip(&b[src]) {
-                    let amount = (u16::from(x) * (256 - mix) + u16::from(y) * mix + 128) >> 8;
-                    let next = colors[amount as usize];
-                    if *px != next {
-                        *px = next;
-                        changed = true;
+                // Most four-pixel groups are just the card background. Skip
+                // their blending, including the second mask during easing.
+                let blocks = line.as_chunks_mut::<4>().0;
+                let left = a[src.clone()].as_chunks::<4>().0;
+                let right = b[src].as_chunks::<4>().0;
+                for ((px, x), y) in blocks.iter_mut().zip(left).zip(right) {
+                    if *x == [0; 4] && (mix == 0 || *y == [0; 4]) {
+                        if *px != [bg; 4] {
+                            *px = [bg; 4];
+                            changed = true;
+                        }
+                        continue;
+                    }
+                    for i in 0..4 {
+                        let amount =
+                            (u16::from(x[i]) * (256 - mix) + u16::from(y[i]) * mix + 128) >> 8;
+                        let next = colors[amount as usize];
+                        changed |= px[i] != next;
+                        px[i] = next;
                     }
                 }
             }
@@ -283,6 +297,31 @@ mod tests {
         assert_eq!(narrow[0].time, sample(1301, 60).time);
         assert_eq!(narrow[0].poll.seconds(), 60);
         assert_eq!(narrow[2].poll.seconds(), 3);
+    }
+
+    #[test]
+    fn long_running_sessions_reclaim_history_after_the_poll_interval_increases() {
+        let mut series = Series::default();
+        let start = Instant::now();
+        let precise = [12.345678901, 65.1, 123456789.1, 1. / 3.];
+        let sample = |sec, poll| Sample {
+            time: start + Duration::from_secs(sec),
+            values: precise,
+            poll: PollInterval::new(poll).unwrap(),
+        };
+        for sec in 0..=3600 {
+            series.push_sample(sample(sec, 1));
+        }
+        assert_eq!(series.points.len(), 1201);
+        assert!(series.points.capacity() <= 1240);
+        for i in 1..=21 {
+            series.push_sample(sample(3600 + i * 60, 60));
+        }
+        let data = series.chart_samples();
+        assert_eq!(data.len(), 21);
+        assert_eq!(data[0].time, start + Duration::from_secs(3660));
+        assert_eq!(data[20].values, precise);
+        assert!(series.points.capacity() < 128);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、取樣間隔、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-[下載 Windows x64 v0.2.16](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.16/SSH-Glass-0.2.16-Windows-x64.zip) · [校驗碼](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.16) · [詳細說明與測試](overlay/README.zh-TW.md)
+[下載 Windows x64 v0.2.17](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.17/SSH-Glass-0.2.17-Windows-x64.zip) · [校驗碼](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.17) · [詳細說明與測試](overlay/README.zh-TW.md)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="overlay/evidence/ssh-glass-capacity-dark.png">
@@ -105,6 +105,8 @@ _0.2.16 在 Wine 下連線到本機 SSH 測試主機，使用範例登入紀錄�
 3. 按 **Return to Main Window** 把分頁移回主視窗。原本的卡片會留在原位，曲線持續更新。
 
 同一個 SSH 節點的視窗共用一條監控連線、取樣間隔和磁碟選擇。新視窗的卡片預設在右上角，會直接顯示已累積的歷史資料。不同 SSH 節點各自取樣，請為每個節點設定不同的名稱。
+
+**多視窗效能**　同一個 SSH 節點與連線 ID 的視窗會共用一份卡片圖像。曲線維持每秒 30 幀的目標，每幀只繪製一次，各視窗的拖曳位置和點擊區仍獨立。最後一張卡片隱藏時會釋放圖像和繪圖快取。只要 SSH 連線仍在，背景就會照原間隔取樣並保留最近 20 分鐘的歷史。不同連線各自使用 OpenSSH 程序，即使 IP 相同也會分開監控。
 
 ![同一台 alpha 主機的兩個視窗，右側卡片已向下移動](overlay/evidence/same-server-drag.png)
 

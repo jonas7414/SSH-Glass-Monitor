@@ -8,15 +8,19 @@ use std::time::{Duration, Instant};
 const MAX_PANES_PER_TAB: usize = 16;
 
 pub fn terminal_count(node: &Value) -> usize {
-    let mut ids = HashSet::new();
-    if let Some(terminals) = node["terminalIds"].as_array() {
-        for terminal in terminals {
-            let Some(id) = terminal.as_str() else {
-                return 0;
-            };
-            if id.is_empty() || !ids.insert(id) {
-                return 0;
-            }
+    let Some(terminals) = node["terminalIds"].as_array() else {
+        return 0;
+    };
+    if let [only] = terminals.as_slice() {
+        return usize::from(only.as_str().is_some_and(|id| !id.is_empty()));
+    }
+    let mut ids = HashSet::with_capacity(terminals.len());
+    for terminal in terminals {
+        let Some(id) = terminal.as_str() else {
+            return 0;
+        };
+        if id.is_empty() || !ids.insert(id) {
+            return 0;
         }
     }
     ids.len()

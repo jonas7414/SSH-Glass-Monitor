@@ -1,4 +1,4 @@
-// One persistent 32-bit DIB per layered window. GDI paints labels only on
+// One persistent 32-bit DIB per panel or popup. GDI paints labels only on
 // content changes. Chart frames edit the same premultiplied buffer in place.
 use super::*;
 use std::ptr::null;

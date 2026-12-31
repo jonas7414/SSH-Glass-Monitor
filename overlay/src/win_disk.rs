@@ -309,10 +309,10 @@ impl Popup {
             theme: stamp.theme,
             pos: (0, 0),
             hud_pos: hud.pos,
-            hud_height: hud.layer.height,
+            hud_height: stamp.height(),
             dirty: true,
         };
-        p.pos = anchor(hud.h, hud.pos, hud.layer.height, p.height());
+        p.pos = anchor(hud.h, hud.pos, stamp.height(), p.height());
         if !p.paint() {
             return None;
         }
@@ -352,9 +352,9 @@ impl Popup {
             }
             self.sample = stamp.time;
         }
-        if hud.pos != self.hud_pos || hud.layer.height != self.hud_height {
+        if hud.pos != self.hud_pos || stamp.height() != self.hud_height {
             self.hud_pos = hud.pos;
-            self.hud_height = hud.layer.height;
+            self.hud_height = stamp.height();
             self.pos = anchor(hud.h, hud.pos, self.hud_height, self.height());
             self.dirty = true;
         }

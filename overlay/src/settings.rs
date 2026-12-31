@@ -327,7 +327,9 @@ impl Settings {
             let mut state = shared.lock().unwrap();
             let State { targets, stats, .. } = &mut *state;
             for (name, key) in targets {
-                let series = stats.entry(key.clone()).or_default();
+                let Some(series) = stats.get_mut(key) else {
+                    continue;
+                };
                 let saved = self.saved["hosts"][name.as_str()]["mount"]
                     .as_str()
                     .unwrap_or("/");
@@ -1069,6 +1071,15 @@ mod tests {
         sampler::sync(&shared, &mut sampler::Workers::default(), &tree, &s.saved);
         s.sync_disks(&shared).unwrap();
         assert!(s.pending.is_none());
+        // A hidden terminal has no sampler or series yet. Simulate the
+        // allocation that happens when its window becomes visible.
+        {
+            let mut state = shared.lock().unwrap();
+            assert!(state.stats.is_empty());
+            let key = state.targets["lab"].clone();
+            state.stats.entry(key).or_default();
+        }
+        s.sync_disks(&shared).unwrap();
         {
             let mut state = shared.lock().unwrap();
             let series = state.stats.values_mut().next().unwrap();

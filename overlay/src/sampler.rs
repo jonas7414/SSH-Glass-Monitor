@@ -209,6 +209,9 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
         if automatic && !unconfirmed.insert(key.clone()) {
             continue;
         }
+        // Reserve a history only for an actual sampler. Inactive profiles
+        // can be present in a large session tree without a single reading.
+        shared.lock().unwrap().stats.entry(key.clone()).or_default();
         if let Ok(w) = spawn(shared.clone(), key.clone(), transport, sampling) {
             workers.insert(key, w);
         }
@@ -218,13 +221,23 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
         let mut state = shared.lock().unwrap();
         state.lookups.retain(|key, _| workers.contains_key(key));
         for (key, worker) in workers.iter() {
-            state.lookups.insert(
-                key.clone(),
-                Access {
-                    options: worker.sampling.top,
-                    sender: Arc::downgrade(&worker.changes),
-                },
-            );
+            if worker.sampling.top == processes::Options::default() {
+                state.lookups.remove(key);
+                continue;
+            }
+            if state
+                .lookups
+                .get(key)
+                .is_none_or(|a| a.options != worker.sampling.top || a.sender.strong_count() == 0)
+            {
+                state.lookups.insert(
+                    key.clone(),
+                    Access {
+                        options: worker.sampling.top,
+                        sender: Arc::downgrade(&worker.changes),
+                    },
+                );
+            }
         }
     }
 }
@@ -237,7 +250,7 @@ fn exchange(
     buf: &mut Vec<u8>,
 ) -> io::Result<()> {
     input.write_all(tick)?;
-    lines.clear();
+    let mut count = 0;
     loop {
         buf.clear();
         if !matches!(stream.by_ref().take(4097).read_until(b'\n', buf)?, 1..=4096) {
@@ -246,13 +259,39 @@ fn exchange(
         let text = String::from_utf8_lossy(buf);
         let text = text.trim_end_matches(['\r', '\n']);
         if text == "END" {
+            lines.truncate(count);
             return Ok(());
         }
-        if lines.len() >= 256 + details::MAX_LOGINS {
+        if count >= 256 + details::MAX_LOGINS {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        lines.push(text.to_owned());
+        // Reuse short counter and disk lines, but don't retain a large
+        // response when the next poll is small.
+        if let Some(line) = lines.get_mut(count).filter(|s| s.capacity() <= 512) {
+            line.clear();
+            line.push_str(text);
+        } else {
+            lines.truncate(count);
+            lines.push(text.to_owned());
+        }
+        count += 1;
     }
+}
+
+#[test]
+fn reused_response_buffer_drops_previous_disk_login_and_process_rows() {
+    let mut input = Vec::new();
+    let mut stream = &b"C 200 30\r\nD 50% /\nA alex\nEND\nP 1 80 busy\nEND\nEND\n"[..];
+    let (mut lines, mut buf) = (Vec::new(), Vec::new());
+    for expected in [
+        vec!["C 200 30", "D 50% /", "A alex"],
+        vec!["P 1 80 busy"],
+        vec![],
+    ] {
+        exchange(&mut input, &mut stream, b"\n", &mut lines, &mut buf).unwrap();
+        assert_eq!(lines, expected);
+    }
+    assert_eq!(input, b"\n\n\n");
 }
 
 fn spawn(shared: Shared, key: Key, cfg: Value, sampling: Sampling) -> io::Result<Worker> {
@@ -263,10 +302,10 @@ fn spawn(shared: Shared, key: Key, cfg: Value, sampling: Sampling) -> io::Result
         .stderr(Stdio::null())
         .spawn()?;
     let mut input = child.stdin.take().unwrap();
-    let mut stream = io::BufReader::new(child.stdout.take().unwrap());
+    let mut stream = io::BufReader::with_capacity(1024, child.stdout.take().unwrap());
     let (changes, updates) = mpsc::channel();
     let (tx, rx) = mpsc::sync_channel(1);
-    std::thread::spawn(move || {
+    let run = move || {
         let mut current = sampling;
         let mut first = true;
         let mut lines = Vec::new();
@@ -288,17 +327,17 @@ fn spawn(shared: Shared, key: Key, cfg: Value, sampling: Sampling) -> io::Result
                 break;
             }
             {
+                let reading = Reading::parse(&lines, current.fields);
                 let mut s = shared.lock().unwrap();
-                if !s.targets.values().any(|k| k == &key)
-                    || matches!(tx.try_send(()), Err(mpsc::TrySendError::Disconnected(_)))
-                {
+                let Some(series) = s.stats.get_mut(&key) else {
+                    break;
+                };
+                if matches!(tx.try_send(()), Err(mpsc::TrySendError::Disconnected(_))) {
                     break;
                 }
-                s.stats.entry(key.clone()).or_default().update(
-                    &lines,
-                    current.poll,
-                    current.fields,
-                );
+                if let Some(reading) = reading {
+                    series.apply(reading, current.poll);
+                }
             }
             // The first reading only establishes a baseline for rates. Get the
             // first usable point promptly, even on a 60-second profile.
@@ -363,7 +402,16 @@ fn spawn(shared: Shared, key: Key, cfg: Value, sampling: Sampling) -> io::Result
                 }
             }
         }
-    });
+    };
+    // Bound the virtual stack reservation for each blocking SSH worker.
+    let thread = std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(run);
+    if let Err(error) = thread {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
     Ok(Worker {
         child,
         config: cfg,

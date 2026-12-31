@@ -4,7 +4,7 @@
 
 Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, poll interval, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.16 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.16/SSH-Glass-0.2.16-Windows-x64.zip)
+[Download v0.2.17 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.17/SSH-Glass-0.2.17-Windows-x64.zip)
 
 ## Install on OxideTerm 2.7.0-beta.2
 
@@ -98,6 +98,8 @@ The tooltip uses the same `df -Pk` sample without extra SSH requests. Available 
 3. Choose **Return to Main Window** to dock the tab. The original card keeps its position and the charts continue scrolling.
 
 The windows share one monitoring SSH connection, poll interval and disk selection. A new window starts at the top right with the history already collected. Different SSH nodes keep separate readings. Use a distinct profile name for each node.
+
+**Multiple windows** with the same SSH node and connection ID share one rendered card. The plugin draws the charts once per frame at a target of 30 FPS. Each window keeps its own position and click targets. When the last card for a connection is hidden, the plugin frees the bitmap and drawing cache. Sampling and up to 20 minutes of history continue while the SSH connection remains active. Separate connections use separate OpenSSH processes even if the IP address matches.
 
 ![Two alpha windows with the second card dragged down](evidence/same-server-drag.png)
 

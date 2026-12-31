@@ -15,6 +15,7 @@ use layer::Layer;
 use std::{
     mem::{size_of, zeroed},
     ptr::{null, null_mut},
+    rc::Rc,
 };
 use windows_sys::{
     Win32::{
@@ -108,10 +109,8 @@ struct Hud {
     arrow: HWND,
     grip: HWND,
     h: HWND,
-    stamp: Option<Stamp>,
+    stamp: Option<Rc<Stamp>>,
     confirmed_at: Instant,
-    layer: Layer,
-    chart: chart::Chart,
     pos: (i32, i32),
 }
 impl Drop for Hud {
@@ -178,7 +177,6 @@ impl Stamp {
 }
 impl Hud {
     unsafe fn create(module: HINSTANCE, owner: HWND, pos: (i32, i32), height: i32) -> Option<Self> {
-        let layer = Layer::new(height)?;
         let h = CreateWindowExW(
             PASSIVE,
             CLASS,
@@ -202,8 +200,6 @@ impl Hud {
             arrow: null_mut(),
             stamp: None,
             confirmed_at: Instant::now(),
-            layer,
-            chart: chart::Chart::default(),
             pos,
         })
     }
@@ -212,69 +208,19 @@ impl Hud {
         &mut self,
         module: HINSTANCE,
         pos: (i32, i32),
-        change: Change,
-        frame: Option<Instant>,
+        panel: &Panel,
         restore: bool,
     ) -> bool {
         let first = self.stamp.is_none();
-        let full = change.is_some() || restore;
-        let mut repaint = full;
-        let moved = self.pos != pos;
-        let mut controls = first || moved || restore;
-        if let Some((stamp, samples)) = change {
-            if self.layer.height != stamp.height() {
-                let Some(layer) = Layer::new(stamp.height()) else {
-                    return false;
-                };
-                self.layer = layer;
-            }
-            if self.stamp.as_ref().is_some_and(|old| old.key != stamp.key) {
-                self.chart = chart::Chart::default();
-            }
-            if self
+        let stamp = &panel.stamp;
+        let full = restore
+            || self
                 .stamp
                 .as_ref()
-                .is_none_or(|old| old.time != stamp.time || old.key != stamp.key)
-            {
-                self.chart.set_samples(samples);
-            }
-            let has_arrow = !self.arrow.is_null();
-            controls |= stamp.multiple != has_arrow;
-            self.layer.paint(stamp.alpha, stamp.theme, |dc| {
-                labels(dc, self.chart.latest(), &stamp)
-            });
-            let pixels = self.layer.pixels();
-            let row = 119 * WIDTH as usize;
-            for px in &mut pixels[row + 14..row + 268] {
-                *px = chart::over(stamp.theme.muted, *px, 48);
-            }
-            meter::draw(
-                pixels,
-                WIDTH as usize,
-                meter::CENTER,
-                stamp.theme,
-                stamp.disk.map(|d| d.pct),
-            );
-            self.stamp = Some(stamp);
-        }
-        let stamp = self.stamp.as_ref().unwrap();
-        if full || (frame.is_some() && stamp.preview.is_none()) {
-            let now = if stamp.preview.is_some() {
-                stamp.time + Duration::from_millis(350)
-            } else {
-                frame.unwrap_or_else(Instant::now)
-            };
-            let bg = self.layer.bg;
-            repaint |= self.chart.draw(
-                now,
-                self.layer.pixels(),
-                WIDTH as usize,
-                bg,
-                self.stamp.as_ref().unwrap().theme.metrics,
-            );
-        }
-        if repaint {
-            if !self.layer.present(self.h, pos, !full && !moved) {
+                .is_none_or(|old| !Rc::ptr_eq(old, stamp));
+        let moved = self.pos != pos;
+        if full || panel.changed {
+            if !panel.layer.present(self.h, pos, !full && !moved) {
                 return false;
             }
             if first || (restore && IsWindowVisible(self.h) == 0) {
@@ -293,33 +239,133 @@ impl Hud {
         {
             return false;
         }
-        if controls {
+        if full {
+            self.stamp = Some(Rc::clone(stamp));
+        }
+        let has_arrow = !self.arrow.is_null();
+        if first || moved || restore || stamp.multiple != has_arrow {
             self.pos = pos;
             grip::move_to(self.grip, pos);
-            disk_menu::place(self, module, self.stamp.as_ref().unwrap().multiple);
+            disk_menu::place(self, module, stamp.multiple);
         }
         true
     }
 }
-type Change = Option<(Stamp, chart::Samples)>;
+
+// Every window has independent native controls. The GUI thread paints a
+// single bitmap per visible connection, then presents it to each owner.
+type Panels = HashMap<Key, Panel>;
+struct Panel {
+    stamp: Rc<Stamp>,
+    layer: Layer,
+    chart: chart::Chart,
+    visited: Option<Instant>,
+    changed: bool,
+}
+
+impl Panel {
+    unsafe fn prepare(
+        panels: &mut Panels,
+        stamp: Rc<Stamp>,
+        samples: Option<chart::Samples>,
+        now: Instant,
+        frame: bool,
+    ) -> Option<&Self> {
+        if samples.is_some() && !panels.contains_key(&stamp.key) {
+            let layer = Layer::new(stamp.height())?;
+            panels.insert(
+                stamp.key.clone(),
+                Self {
+                    stamp: Rc::clone(&stamp),
+                    layer,
+                    chart: chart::Chart::default(),
+                    visited: None,
+                    changed: false,
+                },
+            );
+        }
+        let panel = panels.get_mut(&stamp.key)?;
+        if panel.visited != Some(now) {
+            panel.paint(stamp, samples, now, frame)?;
+            panel.visited = Some(now);
+        }
+        Some(panel)
+    }
+
+    unsafe fn paint(
+        &mut self,
+        stamp: Rc<Stamp>,
+        samples: Option<chart::Samples>,
+        now: Instant,
+        frame: bool,
+    ) -> Option<()> {
+        self.changed = samples.is_some();
+        if let Some(samples) = samples {
+            if self.layer.height != stamp.height() {
+                self.layer = Layer::new(stamp.height())?;
+            }
+            if self.visited.is_none() || self.stamp.time != stamp.time {
+                self.chart.set_samples(samples);
+            }
+            self.layer.paint(stamp.alpha, stamp.theme, |dc| {
+                labels(dc, self.chart.latest(), &stamp)
+            });
+            let pixels = self.layer.pixels();
+            let row = 119 * WIDTH as usize;
+            for px in &mut pixels[row + 14..row + 268] {
+                *px = chart::over(stamp.theme.muted, *px, 48);
+            }
+            meter::draw(
+                pixels,
+                WIDTH as usize,
+                meter::CENTER,
+                stamp.theme,
+                stamp.disk.map(|d| d.pct),
+            );
+            self.stamp = stamp;
+        }
+        let stamp = &self.stamp;
+        if self.changed || (frame && stamp.preview.is_none()) {
+            let time = if stamp.preview.is_some() {
+                stamp.time + Duration::from_millis(350)
+            } else {
+                now
+            };
+            let bg = self.layer.bg;
+            self.changed |= self.chart.draw(
+                time,
+                self.layer.pixels(),
+                WIDTH as usize,
+                bg,
+                stamp.theme.metrics,
+            );
+        }
+        Some(())
+    }
+}
+
+type Snapshot = (Rc<Stamp>, Option<chart::Samples>, Instant);
 fn snapshot(
     state: &State,
     raw: &str,
     old_hud: Option<&Hud>,
+    panels: &Panels,
     now: Instant,
-) -> Option<(Change, Instant)> {
+) -> Option<Snapshot> {
     let old = old_hud.and_then(|hud| hud.stamp.as_ref());
     if raw == settings::TITLE
         && !state.targets.contains_key(raw)
         && let Some(preview) = &state.preview
     {
-        let changed = old.is_none_or(|stamp| {
-            stamp.preview.as_ref() != Some(preview) || stamp.theme != state.theme
-        });
-        return Some((
-            changed.then(|| Stamp::example(preview, state.theme, now)),
-            now,
-        ));
+        if let Some(panel) = panels.get(&Key::default())
+            && (panel.visited == Some(now)
+                || (panel.stamp.preview.as_ref() == Some(preview)
+                    && panel.stamp.theme == state.theme))
+        {
+            return Some((Rc::clone(&panel.stamp), None, now));
+        }
+        let (stamp, samples) = Stamp::example(preview, state.theme, now);
+        return Some((Rc::new(stamp), Some(samples), now));
     }
     let previous = old_hud.zip(old).and_then(|(hud, stamp)| {
         (state.targets.get(&stamp.title) == Some(&stamp.key))
@@ -328,6 +374,12 @@ fn snapshot(
 
     let (title, confirmed_at) = state.titles.for_hud(raw, now, previous)?;
     let key = state.targets.get(title)?;
+    let panel = panels.get(key);
+    if let Some(panel) = panel
+        && panel.visited == Some(now)
+    {
+        return Some((Rc::clone(&panel.stamp), None, confirmed_at));
+    }
     let series = state.stats.get(key)?;
     let last = series.points.back()?;
     let time = last.time;
@@ -340,36 +392,35 @@ fn snapshot(
         .get(key)
         .map(|access| access.options)
         .unwrap_or_default();
-    let changed = old.is_none_or(|stamp| {
-        stamp.time != time
-            || stamp.top != top
-            || stamp.key != *key
-            || stamp.alpha != state.alpha
-            || stamp.title != title
-            || stamp.mount != mount
-            || stamp.disk != disk
-            || stamp.theme != state.theme
-    });
-    let change = changed.then(|| {
-        (
-            Stamp {
-                preview: None,
-                details: series.details.clone(),
-                top,
-                time,
-                key: key.clone(),
-                title: title.to_owned(),
-                alpha: state.alpha,
-                mount: mount.into(),
-                disk,
-                theme: state.theme,
-                multiple: series.disks.len() > 1,
-            },
-            series.chart_samples(),
-        )
-    });
-
-    Some((change, confirmed_at))
+    if let Some(stamp) = panel.map(|p| &p.stamp)
+        && stamp.time == time
+        && stamp.top == top
+        && stamp.alpha == state.alpha
+        && stamp.title == title
+        && stamp.mount == mount
+        && stamp.disk == disk
+        && stamp.multiple == (series.disks.len() > 1)
+        && stamp.theme == state.theme
+    {
+        return Some((Rc::clone(stamp), None, confirmed_at));
+    }
+    Some((
+        Rc::new(Stamp {
+            preview: None,
+            details: series.details.clone(),
+            top,
+            time,
+            key: key.clone(),
+            title: title.to_owned(),
+            alpha: state.alpha,
+            mount: mount.into(),
+            disk,
+            theme: state.theme,
+            multiple: series.disks.len() > 1,
+        }),
+        Some(series.chart_samples()),
+        confirmed_at,
+    ))
 }
 
 unsafe fn run_ui(shared: Shared) {
@@ -393,6 +444,7 @@ unsafe fn run_ui(shared: Shared) {
     let mut offsets = HashMap::new();
     let mut preview_offsets = HashMap::new();
     let mut huds = HashMap::<HWND, Hud>::new();
+    let mut panels = Panels::new();
     let timer = pace::Timer::new();
     let mut watch = pace::WindowWatch::new(pid);
     let mut foreground = null_mut();
@@ -416,15 +468,15 @@ unsafe fn run_ui(shared: Shared) {
             timer.wait(wake - now, animating);
             continue;
         }
-        let frame = cadence::due(&mut next_frame, now).then_some(now);
+        let frame = cadence::due(&mut next_frame, now);
         let scan = watch.refresh(now);
         let previous = foreground;
         if scan {
             foreground = GetForegroundWindow();
             all.list.clear();
             EnumWindows(Some(collect), &mut all as *mut _ as isize);
-            // Each HWND keeps its own layer and grip. Matching terminals on
-            // the same SSH node share the sampler and its timestamped series.
+            // Track every visible owner, including duplicates. They have
+            // independent grips even when their rendered panel is shared.
             let shown = all.list.iter().map(|(_, title, _)| title.clone()).collect();
             shared.lock().unwrap().titles.set_windows(shown);
             offsets.retain(|h, _| IsWindow(*h) != 0);
@@ -434,15 +486,11 @@ unsafe fn run_ui(shared: Shared) {
         animating = false;
         for (owner, raw, p) in &all.list {
             let old_hud = huds.get(owner);
-            let Some((change, confirmed_at)) = snapshot(&shared.lock().unwrap(), raw, old_hud, now)
+            let Some((stamp, samples, confirmed_at)) =
+                snapshot(&shared.lock().unwrap(), raw, old_hud, &panels, now)
             else {
                 continue;
             };
-            let stamp = change
-                .as_ref()
-                .map(|(stamp, _)| stamp)
-                .or_else(|| old_hud.and_then(|hud| hud.stamp.as_ref()))
-                .unwrap();
             let height = stamp.height();
             if p.bottom - p.top < height + 8 {
                 continue;
@@ -452,11 +500,9 @@ unsafe fn run_ui(shared: Shared) {
                 Some(hud)
                     if !scan
                         && !grip::active()
-                        && hud.layer.height == height
-                        && hud
-                            .stamp
-                            .as_ref()
-                            .is_some_and(|s| s.preview.is_some() == is_preview) =>
+                        && hud.stamp.as_ref().is_some_and(|s| {
+                            s.height() == height && s.preview.is_some() == is_preview
+                        }) =>
                 {
                     hud.pos
                 }
@@ -471,6 +517,9 @@ unsafe fn run_ui(shared: Shared) {
                         &mut offsets
                     },
                 ),
+            };
+            let Some(panel) = Panel::prepare(&mut panels, stamp, samples, now, frame) else {
+                continue;
             };
             let hud = match huds.entry(*owner) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
@@ -491,15 +540,16 @@ unsafe fn run_ui(shared: Shared) {
             let restore = scan
                 && (IsWindowVisible(hud.h) == 0
                     || (foreground != previous && foreground == *owner));
-            if !hud.update(module, pos, change, frame, restore) {
+            if !hud.update(module, pos, panel, restore) {
                 continue;
             }
             animating |= !is_preview;
             keep.insert(*owner);
         }
         huds.retain(|o, _| keep.contains(o));
+        panels.retain(|_, panel| panel.visited == Some(now));
         menu.update(&huds, &shared, module);
-        hover.update(&huds, &menu, module, now, &shared);
+        hover.update(&huds, &panels, &menu, module, now, &shared);
         animating |= grip::dragging();
         wake = if huds.is_empty() {
             now + Duration::from_millis(200)
@@ -707,4 +757,57 @@ unsafe fn anchor(h: HWND, (x, y): (i32, i32), parent_height: i32, height: i32) -
         x.min(area.right - WIDTH).max(area.left),
         top.min(area.bottom - height).max(area.top),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detached_windows_share_a_panel_only_for_the_same_connection() {
+        let mut state = State::default();
+        let mut panels = Panels::new();
+        let now = Instant::now();
+        let tree = json!([
+            {"label":"lab","id":"a","connectionId":"c1","terminalIds":["t1","t2","t3"],"connectionState":"active"},
+            {"label":"dev","id":"b","connectionId":"c2","terminalIds":["t4"],"connectionState":"active"}
+        ]);
+        state.targets = resolve(&tree);
+        state.titles.set_tree(&tree);
+        state
+            .titles
+            .set_windows(vec!["lab".into(), "lab (2)".into(), "dev".into()]);
+        for (label, usage) in [("lab", 25.), ("dev", 75.)] {
+            let series = state.stats.entry(state.targets[label].clone()).or_default();
+            series.push_sample(Sample {
+                time: now,
+                values: [usage; 4],
+                poll: PollInterval::default(),
+            });
+        }
+        let (stamp, samples, _) = snapshot(&state, "lab", None, &panels, now).unwrap();
+        let first = Rc::clone(&stamp);
+        // Use memory DCs, without creating desktop windows or opening SSH.
+        unsafe { Panel::prepare(&mut panels, stamp, samples, now, true) }.unwrap();
+        let (stamp, samples, _) = snapshot(&state, "lab (2)", None, &panels, now).unwrap();
+        assert!(samples.is_none() && Rc::ptr_eq(&first, &stamp));
+        let (stamp, samples, _) = snapshot(&state, "dev", None, &panels, now).unwrap();
+        assert!(!Rc::ptr_eq(&first, &stamp));
+        unsafe { Panel::prepare(&mut panels, stamp, samples, now, true) }.unwrap();
+        assert_eq!(panels.len(), 2);
+        assert_eq!(panels[&state.targets["lab"]].chart.latest().values[0], 25.);
+        assert_eq!(panels[&state.targets["dev"]].chart.latest().values[0], 75.);
+        assert!(!panels.contains_key(&Key::default()));
+        let later = now + Duration::from_millis(33);
+        state.alpha = 127;
+        let (changed, samples, _) = snapshot(&state, "lab (2)", None, &panels, later).unwrap();
+        assert!(!Rc::ptr_eq(&first, &changed));
+        unsafe { Panel::prepare(&mut panels, changed, samples, later, true) }.unwrap();
+        let (synced, samples, _) = snapshot(&state, "lab", None, &panels, later).unwrap();
+        assert_eq!(synced.alpha, 127);
+        assert!(samples.is_none());
+        panels.retain(|_, p| p.visited == Some(later));
+        assert_eq!(panels.len(), 1);
+        assert!(panels.contains_key(&first.key));
+    }
 }

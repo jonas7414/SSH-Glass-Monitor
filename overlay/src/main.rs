@@ -28,7 +28,7 @@ mod win;
 
 const TREE_INTERVAL: Duration = Duration::from_secs(2);
 
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Default, PartialEq, Eq, Hash, Debug)]
 struct Key {
     node: String,
     connection: String,
@@ -38,14 +38,72 @@ struct Key {
 #[derive(Clone, Copy)]
 struct Sample {
     time: Instant,
-    #[cfg_attr(not(any(windows, test)), allow(dead_code))] // Only the Windows HUD draws metrics.
     values: [f64; 4],
     poll: PollInterval,
+}
+// Only past graph coordinates need compact storage. Rate calculations, the
+// current readout and the original timestamps keep their full precision.
+struct Point {
+    time: Instant,
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    values: [f32; 4],
+    poll: PollInterval,
+}
+// Parse the reply on the SSH worker before taking the lock used by every
+// other connection and by the animation thread.
+struct Reading {
+    counters: [f64; 5],
+    ram: f64,
+    disks: BTreeMap<String, Disk>,
+    details: details::Details,
+}
+impl Reading {
+    fn parse(lines: &[String], fields: details::Fields) -> Option<Self> {
+        // The protocol has four required counter rows. Parse them directly
+        // instead of allocating a hash table and a vector for each tag.
+        let number = |s: &str| s.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.);
+        let pair = |s: &str| {
+            let (x, y) = s.split_once(' ')?;
+            Some((number(x)?, number(y)?))
+        };
+        let (mut cpu, mut memory, mut network, mut uptime) = (None, None, None, None);
+        let mut disks = BTreeMap::new();
+        for line in lines {
+            let (tag, row) = line.split_once(' ')?;
+            match tag {
+                "C" => cpu = Some(pair(row)?),
+                "M" => memory = Some(pair(row)?),
+                "N" => network = Some(pair(row)?),
+                "T" => uptime = Some(number(row)?),
+                "D" => {
+                    if let Some((mount, disk)) = disk::parse(row) {
+                        disks.insert(mount.to_owned(), disk);
+                    }
+                }
+                "B" | "L" | "U" | "A" => {}
+                _ => return None,
+            }
+        }
+        let (total, idle) = cpu?;
+        let (mem, free) = memory?;
+        let (rx, tx) = network?;
+        let t = uptime?;
+        if mem <= 0. || free > mem {
+            return None;
+        }
+        Some(Self {
+            counters: [total, idle, rx, tx, t],
+            ram: 100. * (1. - free / mem),
+            disks,
+            details: fields.read(lines),
+        })
+    }
 }
 #[derive(Default)]
 struct Series {
     prev: Option<[f64; 5]>,
-    points: VecDeque<Sample>,
+    points: VecDeque<Point>,
+    latest_values: [f64; 4],
     details: details::Details,
     disks: BTreeMap<String, Disk>,
     mount: String,
@@ -69,49 +127,20 @@ impl Series {
             self.choice = Some(mount);
         }
     }
+    #[cfg(test)]
     fn update(
         &mut self,
         lines: &[String],
         poll: PollInterval,
         fields: details::Fields,
     ) -> Option<()> {
-        let mut a = HashMap::new();
-        let mut disks = BTreeMap::new();
-        for line in lines {
-            if ["B ", "L ", "U ", "A "]
-                .iter()
-                .any(|tag| line.starts_with(tag))
-            {
-                continue;
-            }
-            if let Some(row) = line.strip_prefix("D ") {
-                if let Some((mount, disk)) = disk::parse(row) {
-                    disks.insert(mount.to_owned(), disk);
-                }
-                continue;
-            }
-            let mut parts = line.splitn(3, ' ');
-            let tag = parts.next()?;
-            a.insert(
-                tag,
-                parts
-                    .map(|x| x.parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.))
-                    .collect::<Option<Vec<_>>>()?,
-            );
-        }
-        let pair = |k| -> Option<(f64, f64)> {
-            let p = a.get(k)?;
-            Some((*p.first()?, *p.get(1)?))
-        };
-        let (total, idle) = pair("C")?;
-        let (mem, free) = pair("M")?;
-        let (rx, tx) = pair("N")?;
-        let t = *a.get("T")?.first()?;
-        if mem <= 0. || free > mem {
-            return None;
-        }
-        self.disks = disks;
-        let prev = self.prev.replace([total, idle, rx, tx, t])?;
+        self.apply(Reading::parse(lines, fields)?, poll)
+    }
+
+    fn apply(&mut self, reading: Reading, poll: PollInterval) -> Option<()> {
+        let [total, idle, rx, tx, t] = reading.counters;
+        self.disks = reading.disks;
+        let prev = self.prev.replace(reading.counters)?;
         let dt = t - prev[4];
         let ticks = total - prev[0];
         let expected = self.points.back().map_or(poll, |point| point.poll);
@@ -127,7 +156,7 @@ impl Series {
         }
         // Preserve the shared list when only the counters changed. All open
         // cards can then compare the same Arc while the pointer stays still.
-        let details = fields.read(lines);
+        let details = reading.details;
         self.details.rows = details.rows;
         if self.details.logins != details.logins {
             self.details.logins = details.logins;
@@ -137,7 +166,7 @@ impl Series {
             poll,
             values: [
                 (100. * (1. - (idle - prev[1]) / ticks)).clamp(0., 100.),
-                100. * (1. - free / mem),
+                reading.ram,
                 (rx - prev[2]) / dt,
                 (tx - prev[3]) / dt,
             ],
@@ -146,7 +175,8 @@ impl Series {
     }
 
     fn push_sample(&mut self, sample: Sample) {
-        self.points.push_back(sample);
+        // Trim before inserting so a full buffer never doubles for one tick.
+        const BLOCK: usize = 32;
         // Retain one point at or before the left edge for a continuous line.
         while self
             .points
@@ -155,6 +185,20 @@ impl Series {
         {
             self.points.pop_front();
         }
+        let len = self.points.len();
+        if len == self.points.capacity() {
+            self.points
+                .reserve_exact(if len < BLOCK { 4.max(len) } else { BLOCK });
+        } else if self.points.capacity() > (len + BLOCK) * 2 {
+            // A switch from fast to slow polling can leave a large allocation.
+            self.points.shrink_to(len + BLOCK);
+        }
+        self.latest_values = sample.values;
+        self.points.push_back(Point {
+            time: sample.time,
+            poll: sample.poll,
+            values: sample.values.map(|v| v as f32),
+        });
     }
 
     #[cfg(any(windows, test))]
@@ -167,10 +211,17 @@ impl Series {
             .points
             .partition_point(|p| last.time.duration_since(p.time) >= window);
         // Only copy the visible history and its crossing segment into the HUD.
-        self.points
+        let mut samples: chart::Samples = self
+            .points
             .range(first.saturating_sub(1)..)
-            .copied()
-            .collect()
+            .map(|p| Sample {
+                time: p.time,
+                poll: p.poll,
+                values: p.values.map(f64::from),
+            })
+            .collect();
+        samples.back_mut().unwrap().values = self.latest_values;
+        samples
     }
 }
 type Shared = Arc<Mutex<State>>;

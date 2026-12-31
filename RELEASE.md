@@ -1,24 +1,23 @@
-**SSH Glass Monitor 0.2.16** for Windows x64 and OxideTerm 2.7.0-beta.2 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.16/README.zh-TW.md)
+**SSH Glass Monitor 0.2.17** for Windows x64 and OxideTerm 2.7.0-beta.2 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.17/README.zh-TW.md)
 
-**See whether monitoring is live.** The status bar shows when a host is waiting for its terminal, starting, receiving data or stopped. If a new host shows **No data**, check Windows OpenSSH access and the verified host key, click **Retry** and return to the terminal.
+**Lower overhead for multiple SSH sessions**
 
-- Select a disk directly from live readings. **Load disks** is available when you need a separate lookup.
-- See the chart range next to each poll interval and an **Unsaved** badge while editing. **Stop** has moved to the status bar for automatic hosts. Saved profiles still have their own Stop buttons.
-- Match CPU, RAM, RX and TX to their charts by color. The plugin adjusts low-contrast theme colors. Network totals exclude loopback even when large counters touch the interface name.
-- The Linux sampler runs two external programs per default poll, down from six. Chart drawing reuses coverage masks between readings at the same 30 FPS target, adding about 17 KiB per chart panel. Unchanged session updates skip rebuilding the settings form.
+- Windows on the same SSH node and connection share the rendered card, chart cache and existing sampler. Each window keeps its own position, drag handle, disk arrow and click-through behavior.
+- The plugin releases the bitmap when the last card for that connection disappears. Background polling and up to 20 minutes of history continue. Different node or connection IDs keep separate readings and OpenSSH processes.
+- Each worker reuses short response buffers and parses counters, mounts and optional details before taking the lock shared with the animation thread. The default SSH poll interval remains 3 seconds. Visible charts still target 30 FPS.
+- History grows in smaller blocks and releases spare capacity as fast samples age out. Historical graph values use 32-bit floats. The newest reading, counter calculations and timestamps retain their previous precision.
 
-![Live monitoring and disk selection in stock OxideTerm Linux beta.2](https://raw.githubusercontent.com/jonas7414/SSH-Glass-Monitor/v0.2.16/overlay/evidence/settings-auto.png)
-
-**Performance measurements** on one Linux test machine, compared with 0.2.15
+**Measurements compared with 0.2.16**
 
 | Work measured | Before | After |
 | --- | ---: | ---: |
-| Draw four charts for one window | 103 µs/frame | 62 µs/frame |
-| Draw four charts each for two windows | 213 µs/frame | 109 µs/frame |
-| Default sampler script and child processes | 43.2 ms CPU/poll | 16.4 ms CPU/poll |
+| Draw charts for 8 independent sessions, offscreen | 574 µs/frame | 299 µs/frame |
+| Parse one sample with two disks and update its history | 1.70 µs | 0.84 µs |
+| History buffer per session at 3-second polling | 28 KiB | 16.25 KiB |
+| History buffer per session at 1-second polling | 112 KiB | 47.5 KiB |
 
-Chart times are medians of three alternating release-build runs of 3,500 frames with 21 samples, 3-second polling and simulated 30 Hz timestamps. The offscreen test excludes window presentation. Sampling times are medians of five alternating runs of 20 polls with optional details disabled. SSH transport and whole-app CPU usage were outside these measurements.
+These are component measurements on a Linux test machine. Times are medians of three alternating release-build runs. The chart test used 21 readings per session and 1,800 frames at simulated 30 Hz timestamps. Memory figures cover the allocated history ring after an hour of simulated polling. The tests exclude SSH transport, window presentation and other process memory.
+
+Win32 tests under Wine used eight windows and local SSH test endpoints. Eight windows on the same connection used one monitoring login. Eight distinct connections used eight logins. The desktop, SSH clients and graphics drivers affect total CPU usage and frame rate. Native Windows end-to-end testing with OxideTerm remains pending.
 
 **Upgrade** by disabling the plugin, extracting the Windows ZIP into the existing `io.github.oxide-hud` folder under **Plugin Manager → Installed → Open Directory**, refreshing and enabling the plugin. Saved settings carry over. Beta.2 ZIP import can stall.
-
-UI checks used stock Linux beta.2 with a test bridge, Win32 test windows under Wine and local SSH endpoints. End-to-end testing with native Windows OxideTerm remains pending.

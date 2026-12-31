@@ -30,6 +30,7 @@ pub(super) struct View {
 
 unsafe fn target<'a>(
     huds: &'a HashMap<HWND, Hud>,
+    panels: &'a Panels,
     menu: &'a disk_menu::Menu,
 ) -> Option<Target<'a>> {
     let mut point = zeroed();
@@ -75,12 +76,12 @@ unsafe fn target<'a>(
                 Data::Disk(stamp.disk?.capacity?),
             )
         };
-        let (pos, height) = menu.span(owner, hud.pos, hud.layer.height);
+        let (pos, height) = menu.span(owner, hud.pos, stamp.height());
         return Some(Target {
             parent: hud.h,
             key: &stamp.key,
             path,
-            layer: &hud.layer,
+            layer: &panels.get(&stamp.key)?.layer,
             view: View {
                 data,
                 theme: stamp.theme,
@@ -109,12 +110,13 @@ impl Hover {
     pub unsafe fn update(
         &mut self,
         huds: &HashMap<HWND, Hud>,
+        panels: &Panels,
         menu: &disk_menu::Menu,
         module: HINSTANCE,
         now: Instant,
         shared: &Shared,
     ) {
-        let Some(mut t) = target(huds, menu) else {
+        let Some(mut t) = target(huds, panels, menu) else {
             self.0 = None;
             return;
         };
