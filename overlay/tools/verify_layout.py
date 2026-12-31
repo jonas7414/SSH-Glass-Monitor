@@ -265,15 +265,21 @@ def launch(config, first=False):
         time.sleep(1)
         save_window("manager", hwnd)
         assert title(hwnd) == "Plugin Manager"
-        click(892, 439)
+        click(*{"2.0.10":(897,519),"2.7.0-beta.4":(879,403)}.get(os.environ["VERSION"], (892,439)))
         time.sleep(2)
         save_window("enabled", hwnd)
-        click(442, 46)
+        if os.environ["VERSION"]=="2.0.10":
+            click(478,46)
+            click(31,124)
+            save_window("home", hwnd)
+            click(136,145)
+        else:
+            click(442, 46)
         time.sleep(1)
     samples.clear()
     click(427, 520)
     u.SetCursorPos(180, 610)
-    for _ in range(60):
+    for _ in range(35):
         h = u.FindWindowW("OxideGlassV1", "SSH Glass")
         if len(samples) >= 3 and h and u.IsWindowVisible(h):
             break
@@ -407,7 +413,7 @@ def verify_details(owner, card, destination, upper, lower):
         count = len(reports)
         point = (x + 28, y + dy)
         u.SetCursorPos(*point)
-        for _ in range(60):
+        for _ in range(35):
             tip = visible(caption)
             if tip:
                 left, t, r, b = rect(tip)
@@ -561,7 +567,7 @@ def test():
     time.sleep(1)
     save_window('error',owner)
     if title(owner)=='Plugin Manager':
-        click(928,439)
+        click(928,469)
         time.sleep(1)
         save_window('uninstall',owner)
         log(f"Removed = {not PLUGIN.exists()}")
