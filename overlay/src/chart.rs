@@ -136,7 +136,7 @@ impl Chart {
         for (index, colors) in palette.iter().enumerate() {
             let a = &self.cache[base].mask[index];
             let b = &self.cache[1 - base].mask[index];
-            for row in 0..H {
+            for (row, groups) in self.groups[index].iter_mut().enumerate() {
                 let start = (TOP + STEP * index + row) * stride + LEFT;
                 let line = &mut pixels[start..start + W];
                 let src = row * W..(row + 1) * W;
@@ -145,7 +145,6 @@ impl Chart {
                 let blocks = line.as_chunks_mut::<4>().0;
                 let left = a[src.clone()].as_chunks::<4>().0;
                 let right = b[src].as_chunks::<4>().0;
-                let groups = &mut self.groups[index][row];
                 if incremental {
                     let mut remaining = *groups;
                     while remaining != 0 {
