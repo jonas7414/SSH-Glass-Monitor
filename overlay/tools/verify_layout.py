@@ -284,8 +284,12 @@ def plugin_processes(app):
 
 def manager(hwnd):
     click(29, 194)
+    for _ in range(24):
+        if title(hwnd) == "Plugin Manager":
+            break
+        time.sleep(0.2)
+    assert title(hwnd) == "Plugin Manager", title(hwnd)
     time.sleep(1)
-    assert title(hwnd) == "Plugin Manager"
 
 
 def launch(config, first=False):
@@ -593,6 +597,7 @@ def local_import():
     before = PLUGIN.exists()
     close(app)
     app, hwnd = start_app()
+    click(176, 661)
     manager(hwnd)
     save_window("restart", hwnd)
     after = (PLUGIN / "bin/oxide-hud.exe").exists()
@@ -626,7 +631,9 @@ def lifecycle(config, app, owner, hud):
         if not streams and not plugin_processes(app):
             break
         time.sleep(0.25)
-    assert not streams and not plugin_processes(app) and not u.IsWindow(hud)
+    log(f"Disabled in {HOST}. Samples {len(samples)}, streams {len(streams)}, children {len(plugin_processes(app))}, old handle {u.IsWindow(hud)}, HUD class {bool(u.FindWindowW('OxideGlassV1', 'SSH Glass'))}")
+    assert not streams and not plugin_processes(app)
+    assert not u.FindWindowW("OxideGlassV1", "SSH Glass")
     assert not any(p.is_running() for p in tracked)
     assert PLUGIN.exists()
     save_window("stopped", owner)
@@ -656,6 +663,7 @@ def lifecycle(config, app, owner, hud):
     assert any("z" in shell for shell in shells), "SSH terminal lost during uninstall"
     close(app)
     app, hwnd = start_app()
+    click(176, 661)
     manager(hwnd)
     save_window("removed-restart", hwnd)
     assert not plugin_processes(app) and not streams and not PLUGIN.exists()

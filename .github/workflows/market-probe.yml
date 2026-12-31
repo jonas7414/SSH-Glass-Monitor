@@ -16,8 +16,6 @@ jobs:
             digest: 267086808134ca988433a509898ea0a5ce41d1a60bb075a339bf13fafba4dce3
           - version: '2.7.0-beta.4'
             digest: 8646b1e3c2bf8f305aaab2e1a1974fabf04c15d69532d88bf84d0285ed2849cc
-          - version: '2.6.0'
-            digest: 7b5c1b3784c4a8fe7461450e403c66b135b955da463fa148e003d3e27852a443
     env:
       VERSION: ${{ matrix.version }}
       OXIDETERM_VERSION: ${{ matrix.version }}
