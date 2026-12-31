@@ -1,0 +1,111 @@
+name: Inspect plugin manager controls on stock Windows installers
+on:
+  push:
+    branches: [test/market-ui-probe]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-2022
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '2.0.10'
+            digest: 267086808134ca988433a509898ea0a5ce41d1a60bb075a339bf13fafba4dce3
+          - version: '2.7.0-beta.4'
+            digest: 8646b1e3c2bf8f305aaab2e1a1974fabf04c15d69532d88bf84d0285ed2849cc
+          - version: '2.6.0'
+            digest: 7b5c1b3784c4a8fe7461450e403c66b135b955da463fa148e003d3e27852a443
+    env:
+      VERSION: ${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Test installer and plugin manager actions
+        run: |
+          $v = $env:VERSION
+          Invoke-WebRequest "https://github.com/AnalyseDeCircuit/oxideterm/releases/download/v$v/OxideTerm_${v}_windows_x64-setup.exe" -OutFile setup.exe
+          if ((Get-FileHash setup.exe).Hash -ne '${{ matrix.digest }}') { throw 'Digest mismatch' }
+          Start-Process -FilePath .\setup.exe -ArgumentList '/S' -Wait
+          mkdir dist
+          $name = 'SSH-Glass-0.2.21-Windows-x64.zip'
+          Invoke-WebRequest "https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.21/$name" -OutFile "dist/$name"
+          if ((Get-FileHash "dist/$name").Hash -ne 'c3a87b81c29b0ae3036cce5f017fba9db0bbdef21e72ddb134fa07a431b75380') { throw 'Digest mismatch' }
+          python -m pip install --quiet pillow asyncssh psutil pywin32
+          python -u overlay/tools/verify_layout.py
+      - name: Inspect home
+        if: always()
+        shell: python
+        run: |
+          import base64, pathlib,io
+          from PIL import Image
+          name='home'
+          path=pathlib.Path('evidence',name+'.png')
+          if path.exists():
+              out=io.BytesIO()
+              Image.open(path).save(out,'WEBP',quality=52)
+              data=base64.b64encode(out.getvalue()).decode()
+              for i in range(0,len(data),3984):
+                  print(f"::notice title=Screen-{name}-{i}::{data[i:i+3984]}")
+      - name: Inspect manager
+        if: always()
+        shell: python
+        run: |
+          import base64, pathlib,io
+          from PIL import Image
+          name='manager'
+          path=pathlib.Path('evidence',name+'.png')
+          if path.exists():
+              out=io.BytesIO()
+              Image.open(path).save(out,'WEBP',quality=52)
+              data=base64.b64encode(out.getvalue()).decode()
+              for i in range(0,len(data),3984):
+                  print(f"::notice title=Screen-{name}-{i}::{data[i:i+3984]}")
+      - name: Inspect enabled
+        if: always()
+        shell: python
+        run: |
+          import base64, pathlib,io
+          from PIL import Image
+          name='enabled'
+          path=pathlib.Path('evidence',name+'.png')
+          if path.exists():
+              out=io.BytesIO()
+              Image.open(path).save(out,'WEBP',quality=52)
+              data=base64.b64encode(out.getvalue()).decode()
+              for i in range(0,len(data),3984):
+                  print(f"::notice title=Screen-{name}-{i}::{data[i:i+3984]}")
+      - name: Inspect error
+        if: always()
+        shell: python
+        run: |
+          import base64, pathlib,io
+          from PIL import Image
+          name='error'
+          path=pathlib.Path('evidence',name+'.png')
+          if path.exists():
+              out=io.BytesIO()
+              Image.open(path).save(out,'WEBP',quality=52)
+              data=base64.b64encode(out.getvalue()).decode()
+              for i in range(0,len(data),3984):
+                  print(f"::notice title=Screen-{name}-{i}::{data[i:i+3984]}")
+      - name: Inspect uninstall
+        if: always()
+        shell: python
+        run: |
+          import base64, pathlib,io
+          from PIL import Image
+          name='uninstall'
+          path=pathlib.Path('evidence',name+'.png')
+          if path.exists():
+              out=io.BytesIO()
+              Image.open(path).save(out,'WEBP',quality=52)
+              data=base64.b64encode(out.getvalue()).decode()
+              for i in range(0,len(data),3984):
+                  print(f"::notice title=Screen-{name}-{i}::{data[i:i+3984]}")
