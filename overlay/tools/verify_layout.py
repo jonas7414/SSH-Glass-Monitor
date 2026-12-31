@@ -295,19 +295,50 @@ def test():
     config["connections"][0]["port"] += 1
     app, owner, hud = launch(config)
     assert inspect("other", owner, hud) == original
+    drag(l+7, b-6, 52, -26)
+    smaller = inspect("smaller", owner, hud)
+    assert smaller[2]-smaller[0] == 230
+    drag(smaller[2]-25, smaller[1]+17, 50, 92)
+    second = inspect("limit", owner, hud)
+    assert second[2] == original[2] and second[1] > original[1]
+    time.sleep(3)
     close(app)
-    log("PASS: bounds, movement, resizing, changing readings, restart and isolated port")
+    app, owner, hud = launch(config)
+    assert inspect("second", owner, hud) == second
+    u.SetCursorPos(second[2]-21, second[1]+14)
+    time.sleep(.2)
+    u.mouse_event(8,0,0,0,0)
+    time.sleep(.1)
+    u.mouse_event(16,0,0,0,0)
+    u.SetCursorPos(166,610)
+    assert inspect("reset", owner, hud) == original
+    time.sleep(3)
+    close(app)
+    config["connections"][0]["port"] -= 1
+    app, owner, hud = launch(config)
+    assert inspect("again", owner, hud) == custom
+    close(app)
+    log("PASS: toolbar clearance, move, resize, live polls, restart, port isolation and reset")
 
 
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--frame":
         name = sys.argv[2]
-        if name == "default" and (OUT / "layout.json").exists():
+        if name == "report" and (OUT / "layout.json").exists():
             layouts = json.loads((OUT / "layout.json").read_text())
-            for key in ["default", "wide", "resized", "restored", "other"]:
+            for key in ["default", "wide", "resized", "restored", "other", "second", "reset", "again"]:
                 if key in layouts:
                     log(f"{key} {layouts[key]}")
             log(f"Screens checked: {[(key, item['screen'], item['gap']) for key,item in layouts.items()]}")
+            with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as summary:
+                print("### Measured card layout in installed OxideTerm 2.6.0", file=summary)
+                print("| Stage | SSH port | Display | Window | Card (x, y, w, h) | Right margin |", file=summary)
+                print("| --- | --- | --- | --- | --- | --- |", file=summary)
+                for k,d in layouts.items():
+                    x,y,r,b = d["card"]
+                    a,t,c,e = d["window"]
+                    w,h = d["screen"]
+                    print(f"| {k} | {d['port']} | {w} × {h} | {c-a} × {e-t} | {x}, {y}, {r-x}, {b-y} | {d['gap']} px |",file=summary)
         path = OUT / (name + ".webp")
         if path.exists():
             data = base64.b64encode(path.read_bytes()).decode()
