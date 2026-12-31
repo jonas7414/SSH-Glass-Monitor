@@ -452,9 +452,6 @@ def verify_details(owner, card, destination, upper, lower):
         point = (x + 28, y + dy)
         u.SetCursorPos(*point)
         for i in range(60):
-        if i == 22:
-            click(367, 46)
-            click(562, 46)
             tip = visible(caption)
             if tip:
                 left, t, r, b = rect(tip)
