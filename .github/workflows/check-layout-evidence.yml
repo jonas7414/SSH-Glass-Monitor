@@ -11,20 +11,22 @@ jobs:
     strategy:
       matrix:
         include:
-          - group: second
-            first: second
-            second: reset
-          - group: first
-            first: again
-            second: compact
+          - group: split
+            first: split
     name: Verify ${{ matrix.group }} frames
     steps:
       - uses: actions/download-artifact@v4
         with:
-          run-id: 52926917023
+          run-id: 52928606556
           github-token: ${{ github.token }}
           name: windows-layout
           path: evidence
+      - name: Check geometry
+        shell: python
+        run: |
+          import json,pathlib
+          layouts=json.loads(pathlib.Path("evidence/layout.json").read_text())
+          print(f"::notice title=Positions::{[(step,v['screen'],v['card'],v['gap']) for step,v in layouts.items()]}")
       - name: Inspect first frame part 0
         shell: python
         env:
@@ -43,34 +45,6 @@ jobs:
         shell: python
         env:
           FRAME: ${{ matrix.first }}
-        run: |
-          import base64,os,hashlib,pathlib
-          name=os.environ['FRAME']
-          raw=pathlib.Path('evidence',name+'.webp').read_bytes()
-          assert raw[:4]==b'RIFF'
-          print(hashlib.sha256(raw).hexdigest())
-          data=base64.b64encode(raw).decode()
-          assert len(data) <= 3984*20
-          for i in range(3984*10,min(3984*(10+10),len(data)),3984):
-            print(f"::notice title=Screen-{name}-{i}::{data[i:i+3984]}")
-      - name: Inspect second frame part 0
-        shell: python
-        env:
-          FRAME: ${{ matrix.second }}
-        run: |
-          import base64,os,hashlib,pathlib
-          name=os.environ['FRAME']
-          raw=pathlib.Path('evidence',name+'.webp').read_bytes()
-          assert raw[:4]==b'RIFF'
-          print(hashlib.sha256(raw).hexdigest())
-          data=base64.b64encode(raw).decode()
-          assert len(data) <= 3984*20
-          for i in range(3984*0,min(3984*(0+10),len(data)),3984):
-            print(f"::notice title=Screen-{name}-{i}::{data[i:i+3984]}")
-      - name: Inspect second frame part 10
-        shell: python
-        env:
-          FRAME: ${{ matrix.second }}
         run: |
           import base64,os,hashlib,pathlib
           name=os.environ['FRAME']
