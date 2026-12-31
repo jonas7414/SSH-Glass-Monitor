@@ -1,25 +1,20 @@
-**SSH Glass Monitor 0.2.21** for Windows x64 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.21/README.zh-TW.md)
+**SSH Glass Monitor v0.2.22** · Windows x64 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.22/README.zh-TW.md)
 
-## Position and size per server
+## Safer automatic monitoring
 
-The default overlay sits below the tabs and clear of the right toolbar. Resizing the terminal or changing Windows display scaling keeps the card inside the available space.
-
-- Drag the six dots to move the card.
-- Drag the lower-left corner left or down to enlarge it, right or up to shrink it. The card keeps its proportions.
-- Right-click the dots to reset the current server to the default position and size.
-
-Release the mouse to save. The plugin remembers the last 100 customized SSH endpoints by host and port. Accounts using the same endpoint share this preference. Open windows can still be adjusted independently. Moving or resizing the overlay keeps the current SSH connection and chart history.
-
-## Disk details in split terminals
-
-Keep typing in the lower pane while hovering over the disk label, mount, usage bar or percentage in the upper pane. The tooltip shows the full path, used space, available space and total capacity. Clicks pass through to the terminal. The card also clears the split pane header.
-
-[Windows screenshots](https://github.com/jonas7414/SSH-Glass-Monitor/tree/v0.2.21/overlay/evidence/layout-260) · [GitHub Actions verification](https://github.com/jonas7414/SSH-Glass-Monitor/actions/runs/52928606556)
-
-The official Windows x64 installer for OxideTerm 2.6.0 was tested on five display resolutions from 1024 × 768 to 1920 × 1080 at 100% scaling. Two local SSH endpoints supplied live Windows counters.
+- A visible SSH terminal can start a separate login. Switching tabs keeps sampling active. Use **Stop** for one host or disable the plugin to stop all monitors.
+- **Route blocked** pauses new logins for jump sessions, proxy rules and ambiguous SSH configurations, including Include and Match. The same checks apply to built-in SSH, Windows OpenSSH fallback and **Load disks**. Neither client inherits private routing settings from OxideTerm. Enable monitoring only where direct SSH is allowed.
+- The permission set is unchanged. The [privacy and permissions guide](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.22/README.md#before-enabling-automatic-monitoring) explains local key use, background traffic, optional login and process details, and saved preferences.
+- Both archives include third-party licenses. The source archive preserves Unix line endings in the remote sampler.
 
 ## Install or upgrade
 
-Disable the previous plugin. Open **Plugin Manager → Installed → Open Directory** and extract the Windows ZIP into `io.github.oxide-hud` with `plugin.json` directly inside this folder. Refresh and enable SSH Glass Monitor. Existing settings carry over.
+The minimum host is now **OxideTerm 2.0.13**. On Windows 2.0.10, disabling a plugin could leave its SSH connection running. Upgrade the host before installing. Older hosts may need a tab switch to refresh session information. Disable the plugin before uninstalling.
 
-The [stock 2.6.0 ZIP importer](https://github.com/jonas7414/SSH-Glass-Monitor/actions/runs/52924536498) can stall after preview. The folder method requires no changes to OxideTerm.
+Verify the Windows ZIP against its SHA-256 file. Disable any previous version, open **Plugin Manager → Installed → Open Directory** and extract the Windows ZIP into `io.github.oxide-hud`. Check that `plugin.json` is directly inside that folder. Refresh and enable SSH Glass Monitor. Existing preferences carry over. The stock 2.6.0 local ZIP importer can stall after preview. Use the folder method if this happens.
+
+The plugin runs as the current Windows user. It requires a trusted host key and non-interactive key or agent access to a Linux host. No changes to OxideTerm are required.
+
+## Marketplace compatibility
+
+Marketplace v1 is frozen. Its original catalog and packages remain available. New listings and updates require a client that supports the v2 catalog. The catalog entry attached here is for review and does not indicate marketplace acceptance.

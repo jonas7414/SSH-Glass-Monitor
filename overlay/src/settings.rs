@@ -99,15 +99,30 @@ enum Layout {
     Current,
 }
 
+// Old manual installs may ignore engines.oxideterm. Never start a
+// background sampler on hosts known to leave it running after Disable.
+fn host_release(version: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = version
+        .trim_start_matches('v')
+        .split(['-', '+'])
+        .next()?
+        .split('.');
+    let release = (
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    );
+    parts.next().is_none().then_some(release)
+}
+
+pub fn supported_host(version: &str) -> bool {
+    host_release(version).is_some_and(|v| ((2, 0, 13)..(2, 8, 0)).contains(&v))
+}
+
 impl Layout {
     fn for_version(version: &str) -> Self {
-        let release = version.split(['-', '+']).next().unwrap_or_default();
-        let mut parts = release
-            .trim_start_matches('v')
-            .split('.')
-            .map(str::parse::<u32>);
-        match (parts.next(), parts.next(), parts.next(), parts.next()) {
-            (Some(Ok(2)), Some(Ok(minor)), Some(Ok(patch)), None) => match (minor, patch) {
+        match host_release(version) {
+            Some((2, minor, patch)) => match (minor, patch) {
                 v if v >= (3, 3) => Self::Current,
                 v if v >= (2, 5) => Self::Columns,
                 v if v >= (2, 1) => Self::EventColumns,
@@ -974,6 +989,18 @@ mod tests {
     }
 
     #[test]
+    fn runtime_range_matches_manifest_and_excludes_hosts_without_shutdown() {
+        let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
+        assert_eq!(manifest["engines"]["oxideterm"], ">=2.0.13, <2.8.0");
+        for version in ["v2.0.13", "2.6.0", "2.7.0-beta.4"] {
+            assert!(supported_host(version));
+        }
+        for version in ["2.0.10", "2.0.12", "2.8.0", "invalid"] {
+            assert!(!supported_host(version));
+        }
+    }
+
+    #[test]
     fn settings_use_only_controls_supported_by_the_host() {
         let mut s = Settings::default();
         let endpoint = json!({"host":"localhost","port":22,"username":"dev","mount":"/data"});
@@ -987,7 +1014,7 @@ mod tests {
         let draft = s.draft.clone();
         // Version discovery can finish after storage and the first user edit.
         for (version, expected) in [
-            ("2.0.10", Layout::Stacked),
+            ("2.0.13", Layout::Stacked),
             ("2.2.0", Layout::Stacked),
             ("2.2.1", Layout::EventColumns),
             ("2.2.4", Layout::EventColumns),

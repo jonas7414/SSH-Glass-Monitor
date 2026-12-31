@@ -71,7 +71,7 @@ async def run_mode(directory, mode, report):
         name = f"node{i}"
         addr = dict(host="127.0.0.1", port=port, username="monitor")
         tree.append(dict(**addr, label=name, id=name, connectionId=name,
-                         connectionState="active", terminalIds=[str(i)]))
+                         connectionState="active", parentId=None, terminalIds=[str(i)]))
         # The default case has no saved profiles. Mixed simulates existing
         # profiles from before the preference existed, without a migration.
         if mode != "built-in":
@@ -108,7 +108,7 @@ async def run_mode(directory, mode, report):
     expected_badge = {"built-in": "Built-in SSH", "mixed": "OpenSSH · fallback",
                       "OpenSSH": "Windows OpenSSH"}[mode]
     badges = set()
-    host_version = {"built-in": "2.6.0", "mixed": "2.0.10", "OpenSSH": "2.3.2"}[mode]
+    host_version = {"built-in": "2.6.0", "mixed": "2.0.13", "OpenSSH": "2.3.2"}[mode]
     legacy = mode == "mixed"
     requests = Counter()
     subscriptions = set()

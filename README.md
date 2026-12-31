@@ -4,7 +4,7 @@
 
 Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, poll interval, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.21 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.21/SSH-Glass-0.2.21-Windows-x64.zip) · [Checksums](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.21) · [Details and testing](overlay/README.md)
+[Windows x64 downloads and SHA-256 checksums](https://github.com/jonas7414/SSH-Glass-Monitor/releases) · [Details and testing](overlay/README.md)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="overlay/evidence/ssh-glass-capacity-dark.png">
@@ -17,15 +17,31 @@ _SSH Glass Monitor 0.2.8 for Windows, shown with a sample host and simulated rea
 
 ## OxideTerm compatibility
 
-The same Windows x64 ZIP works with stable [OxideTerm 2.6.0](https://github.com/AnalyseDeCircuit/oxideterm/releases/tag/v2.6.0), earlier releases down to 2.0.10 and the 2.7 beta series. OxideTerm 2.0.9 and earlier lack the permissions and form controls the plugin needs.
+v0.2.22 targets `>=2.0.13, <2.8.0`, including [stable OxideTerm 2.6.0](https://github.com/AnalyseDeCircuit/oxideterm/releases/tag/v2.6.0). Our Windows test on 2.0.10 found that sampling continued after disabling the plugin. Upgrade to 2.0.13 or later. On older event-driven hosts, switch tabs and return to the SSH terminal if the first session update is missing. Disable the plugin before uninstalling.
 
 | OxideTerm | Settings layout |
 | --- | --- |
-| 2.0.10–2.2.0 | Single column with plain text for longer messages |
+| 2.0.13–2.2.0 | Single column with plain text for longer messages |
 | 2.2.1–2.3.2 | Responsive columns with simplified labels |
 | 2.3.3–2.7.x | Full layout with hover text for shortened names and paths |
 
-On **2.0.10–2.2.4**, connection and tab changes trigger updates to the host list. After saving settings, return to the SSH tab so OxideTerm can confirm the change. Monitoring starts automatically with the terminal visible. The SSH poll interval and 30 FPS chart target are independent of the host version.
+On **2.0.13–2.2.4**, connection and tab changes trigger updates to the host list. After saving settings, return to the SSH tab so OxideTerm can confirm the change. Monitoring starts automatically for eligible direct sessions. The SSH poll interval and 30 FPS chart target are independent of the host version.
+
+## Before enabling automatic monitoring
+
+**A visible SSH terminal can start a second login without a prompt.** Monitoring continues in the background when you switch tabs. The extra connection consumes bandwidth and can appear in server audit logs. Enable this native plugin only where separate, direct logins are allowed. **Stop** ends monitoring for that profile and keeps the terminal connected. To stop every monitor, disable SSH Glass in Plugin Manager. To remove it, use the trash icon there. You do not need to delete your SSH keys, connections or OxideTerm settings.
+
+| Permission | What SSH Glass uses it for |
+| --- | --- |
+| `sessions.read` | Read SSH node, parent, terminal and connection IDs, labels, addresses, ports and usernames to match active sessions. |
+| `ui.write` | Add the sidebar entry and settings tab. |
+| `plugin.settings.write` | Store `glassProfiles` in plugin storage, including saved endpoints, file paths, mounts, stopped profiles, display options and the last 100 customized layouts. |
+
+The native process runs as your Windows user. It matches OxideTerm window titles, checks pointer position for hover details and handles dragging, resizing and disk selection. A fixed script reads `/proc` and `df`. Optional **Logged-in users** reads account names, source addresses and login times from `who`. Optional CPU and RAM rankings request PIDs, short names and percentages on hover. Readings and detail results stay in memory. The plugin sends no telemetry and stores no private key contents or passwords.
+
+**Route blocked** means SSH Glass could not establish that the session is direct. Before each new login, including fallback and **Load disks**, it checks session ancestry and reads `%USERPROFILE%\.ssh\config` and `%ProgramData%\ssh\ssh_config`. It pauses for jump sessions, matching `ProxyJump` or `ProxyCommand` rules and ambiguous routing. This includes `Include` or `Match` anywhere in either file, dynamic host names, and unreadable or oversized files. It never executes config commands. Check the route and click **Retry** after correcting the configuration. Keep monitoring off for hosts that require a tunnel or proxy. OxideTerm may omit private proxy settings from the session tree. Neither SSH client inherits the terminal's route. Windows OpenSSH runs with `-F none`, strict host key checks and agent forwarding disabled.
+
+The [third-party notices](overlay/THIRD_PARTY_NOTICES.txt) cover Rust dependencies. Both ZIPs include the project license and these notices. Marketplace v1 is frozen. New listings and updates require a v2-capable client. The published ZIPs are available independently of catalog inclusion.
 
 ## Install on Windows x64
 
@@ -168,11 +184,11 @@ New connections and saved profiles without an explicit preference use **Prefer b
 
 **Automatic fallback**. If the host is recorded only by a hashed name, the local key is absent or encrypted, or the SSH algorithms are incompatible, Windows OpenSSH takes over for that connection. It still requires a trusted host and non-interactive access, such as an unlocked agent. The choice is temporary. Changing the disk or poll interval keeps the connection. Reconnecting or clicking **Retry** checks compatibility again. A host key mismatch, authentication rejection or network timeout ends the attempt without switching clients.
 
-**To measure Windows resource usage**, wait until the cards are stable and run [Measure-SshGlass.ps1](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.21/overlay/tools/Measure-SshGlass.ps1). It samples `oxide-hud.exe` and its direct `ssh.exe` children for 20 seconds. Use `-HudId` to select one plugin PID. `CorePct` is relative to one logical processor and `SystemPct` to the whole machine. `PrivateMiB` measures the average private working set. `WorkingSetMiB` includes shared pages and can count them multiple times. Plugin use requires no script.
+**To measure Windows resource usage**, wait until the cards are stable and run [Measure-SshGlass.ps1](https://github.com/jonas7414/SSH-Glass-Monitor/blob/main/overlay/tools/Measure-SshGlass.ps1). It samples `oxide-hud.exe` and its direct `ssh.exe` children for 20 seconds. Use `-HudId` to select one plugin PID. `CorePct` is relative to one logical processor and `SystemPct` to the whole machine. `PrivateMiB` measures the average private working set. `WorkingSetMiB` includes shared pages and can count them multiple times. Plugin use requires no script.
 
 ## Automatic SSH keys
 
-Both SSH clients and **Load disks** look for one matching IdentityFile in `%USERPROFILE%\.ssh\config`. Use a literal Host or a simple HostName alias matching the session address, with matching User and Port when specified. Absolute and ~/ paths are supported. Wildcards and Match blocks are skipped. With Include, conflicting keys or no match, the built-in client checks the default id_ed25519 path. Windows OpenSSH uses its agent and default keys. SSH Glass does not scan private keys or execute config commands. Verify the host fingerprint in OpenSSH first.
+Both SSH clients and **Load disks** look for one matching IdentityFile in `%USERPROFILE%\.ssh\config`. Use a literal Host or a simple HostName alias matching the session address, with matching User and Port when specified. Absolute and ~/ paths are supported. Wildcard blocks do not select a key. For direct routes with conflicting keys or no match, the built-in client checks the default id_ed25519 path. Windows OpenSSH uses its agent and default keys. SSH Glass does not scan private keys or execute config commands. Verify the host fingerprint in OpenSSH first.
 
 OxideTerm beta.2 hides its saved key paths. A key available only in OxideTerm cannot be reused. Existing 0.2.0 overrides are preserved until you click **Use auto key** and **Save & monitor**.
 
@@ -180,4 +196,4 @@ OxideTerm beta.2 hides its saved key paths. A key available only in OxideTerm ca
 
 The native Rust plugin requests `sessions.read`, `ui.write` and `plugin.settings.write` for session matching, controls and persistent plugin storage. Each eligible visible SSH node starts a separate monitoring connection that runs a fixed script at the selected interval. Keep the tab title identical to the profile name. The Monitor panel may stay closed.
 
-We opened, detached and docked two terminals on stock Linux beta.2. A test bridge forwarded the plugin protocol to the Windows executable under Wine and mirrored the window count in a Win32 test host. One OpenSSH sampler read Linux metrics throughout. The test bridge is separate from the plugin. Native Windows end-to-end verification is pending.
+We opened, detached and docked two terminals on stock Linux beta.2. A test bridge forwarded the plugin protocol to the Windows executable under Wine and mirrored the window count in a Win32 test host. One OpenSSH sampler read Linux metrics throughout. The test bridge is separate from the plugin. That detached-window test used a bridge. The Windows installer tests cover split panes in one window.

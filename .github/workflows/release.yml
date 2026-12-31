@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       stage_draft:
-        description: Create an unpublished release draft after all checks pass on main
+        description: Stage an unpublished draft on main and test its downloaded assets
         type: boolean
         default: false
 
@@ -84,8 +84,13 @@ jobs:
           if-no-files-found: error
 
   desktop:
-    needs: windows
+    needs: [windows, draft]
+    if: >-
+      !cancelled() && needs.windows.result == 'success' &&
+      (needs.draft.result == 'success' || needs.draft.result == 'skipped')
     uses: ./.github/workflows/windows-layout.yml
+    with:
+      artifact: ${{ needs.draft.result == 'success' && 'downloaded-draft' || 'ssh-glass' }}
 
   source:
     needs: windows
@@ -138,6 +143,7 @@ jobs:
             --release-url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$version" \
             --package "x86_64-pc-windows-msvc=dist/SSH-Glass-$version-Windows-x64.zip" \
             --output dist/catalog-entry.json
+          python3 overlay/tools/check_packages.py dist
           python3 overlay/tools/catalog.py dist/catalog-entry.json
           cd .catalog
           node scripts/catalog.mjs import ../dist/catalog-entry.json
@@ -151,7 +157,7 @@ jobs:
 
   draft:
     if: github.event_name == 'workflow_dispatch' && inputs.stage_draft && github.ref == 'refs/heads/main'
-    needs: [desktop, source, catalog]
+    needs: [source, catalog]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -188,3 +194,8 @@ jobs:
           done
           (cd checked && sha256sum -c *.sha256)
           echo "Draft verified. Confirm repository release immutability before publishing." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: downloaded-draft
+          path: checked/
+          if-no-files-found: error

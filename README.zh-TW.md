@@ -4,7 +4,7 @@
 
 用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、取樣間隔、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-[下載 Windows x64 v0.2.21](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.21/SSH-Glass-0.2.21-Windows-x64.zip) · [校驗碼](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.21) · [詳細說明與測試](overlay/README.zh-TW.md)
+[Windows x64 下載與 SHA-256 校驗碼](https://github.com/jonas7414/SSH-Glass-Monitor/releases) · [詳細說明與測試](overlay/README.zh-TW.md)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="overlay/evidence/ssh-glass-capacity-dark.png">
@@ -17,15 +17,31 @@ _SSH Glass Monitor 0.2.8 的 Windows 版示範。主機 atlas 和監控數值均
 
 ## OxideTerm 相容性
 
-同一份 Windows x64 ZIP 支援 [OxideTerm 穩定版 2.6.0](https://github.com/AnalyseDeCircuit/oxideterm/releases/tag/v2.6.0)、早至 2.0.10 的舊版及 2.7 Beta 系列。2.0.9 及更早版本缺少外掛需要的權限與表單元件。
+v0.2.22 的相容範圍為 `>=2.0.13, <2.8.0`，包含 [OxideTerm 2.6.0 穩定版](https://github.com/AnalyseDeCircuit/oxideterm/releases/tag/v2.6.0)。在 2.0.10 實測中，停用外掛後額外 SSH 連線仍在取樣。請先升級到 2.0.13 或更新版本。舊版若沒有顯示卡片，切換分頁後回到 SSH 終端，讓主程式重新傳送工作階段。移除前請先停用外掛。
 
 | OxideTerm 版本 | 設定頁排版 |
 | --- | --- |
-| 2.0.10–2.2.0 | 單欄，較長的訊息獨立顯示 |
+| 2.0.13–2.2.0 | 單欄，較長的訊息獨立顯示 |
 | 2.2.1–2.3.2 | 依視窗寬度切換單欄或雙欄，使用簡化的文字標籤 |
 | 2.3.3–2.7.x | 完整排版，滑鼠移到縮短的名稱或路徑可查看全文 |
 
-**2.0.10–2.2.4** 透過連線與分頁變更事件更新主機清單。儲存設定後，請切回 SSH 分頁，讓 OxideTerm 完成確認。開啟 SSH 終端就會自動監控，各版都保留原有的取樣間隔與 30 FPS 曲線目標。
+**2.0.13–2.2.4** 透過連線與分頁變更事件更新主機清單。儲存設定後，請切回 SSH 分頁，讓 OxideTerm 完成確認。開啟符合直連條件的 SSH 終端後就會自動監控，各版都保留原有的取樣間隔與 30 FPS 曲線目標。
+
+## 啟用自動監控前
+
+**顯示 SSH 終端時，外掛可能自動建立第二條 SSH 連線，不會逐台詢問。** 切到其他分頁後，背景取樣仍會使用網路流量，伺服器也可能留下額外登入紀錄。請只在允許額外直連的環境啟用。選取 **Stop** 可停止該主機的監控並保持終端連線。在外掛管理器停用 SSH Glass 可停止所有監控，按垃圾桶圖示即可解除安裝。無須刪除 SSH 金鑰、連線或 OxideTerm 設定。
+
+| 權限 | 用途 |
+| --- | --- |
+| `sessions.read` | 讀取 SSH 節點、上層節點、終端與連線 ID、標籤、主機、連接埠及帳號，配對使用中的連線。 |
+| `ui.write` | 建立側欄入口及設定分頁。 |
+| `plugin.settings.write` | 在外掛儲存區的 `glassProfiles` 保存端點、檔案路徑、掛載點、停用清單、顯示選項與最近 100 個自訂版面。 |
+
+原生程序使用目前 Windows 帳號的權限，比對 OxideTerm 視窗標題，依游標位置顯示明細，並處理拖曳、縮放與磁碟選擇。固定腳本讀取 `/proc` 和 `df`。選用的 **Logged-in users** 會從 `who` 取得帳號、來源位址及登入時間。開啟 CPU 或 RAM 排名後，游標移入才會要求 PID、程序短名稱及使用率。取樣與明細只留在記憶體，不傳送遙測資料，也不儲存私鑰內容或密碼。
+
+**Route blocked** 表示外掛無法確認能否直接連線。每次新登入前，包括切換 SSH 用戶端和 **Load disks**，外掛會檢查上層節點、`%USERPROFILE%\.ssh\config` 和 `%ProgramData%\ssh\ssh_config`。若有跳板、符合的 `ProxyJump` 或 `ProxyCommand` 規則，或路由無法判定，就會暫停監控。任一檔案內有 `Include`、`Match`、動態主機名稱，或檔案過大、無法讀取，也會暫停。外掛不執行設定檔中的指令。確認路由並修正設定後可按 **Retry**。OxideTerm 的工作階段清單可能省略私有代理設定，兩種 SSH 用戶端都無法沿用終端的路由。需要隧道或代理的主機請保持停用。Windows OpenSSH 使用 `-F none`，嚴格驗證主機金鑰，並停用 Agent 轉送。
+
+兩份 ZIP 都包含專案授權及 Rust 相依套件的[第三方授權聲明](overlay/THIRD_PARTY_NOTICES.txt)。官方市場 v1 已凍結，新上架項目與更新需使用支援 v2 的用戶端。下載已發布的 ZIP 不受市場收錄狀態影響。
 
 ## Windows x64 安裝方式
 
@@ -168,11 +184,11 @@ _第二張圖已累積約 8 分鐘的資料。剛開始監控時，曲線會從�
 
 **自動切換**　若只有雜湊主機名稱、找不到本機金鑰、私鑰已加密或演算法不相容，該連線會自動改用 Windows OpenSSH。仍須通過主機驗證，並能以非互動方式登入，例如使用已解鎖的 SSH Agent。切換不會寫入主機設定，調整磁碟或取樣間隔也不會重連。重新連線或按 **Retry** 會重新判斷。主機金鑰不符、登入遭拒或連線逾時，會停止該次嘗試。
 
-**選用的 Windows 量測工具**　等卡片穩定後，執行 [Measure-SshGlass.ps1](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.21/overlay/tools/Measure-SshGlass.ps1)。預設量測 20 秒，僅計入 `oxide-hud.exe` 和它直接啟動的 `ssh.exe`。可用 `-HudId` 指定外掛 PID。`CorePct` 以單一邏輯核心為基準，`SystemPct` 以整台電腦為基準。`PrivateMiB` 為平均常駐私有記憶體，`WorkingSetMiB` 會重複計入共用頁面。使用外掛不需要執行此工具。
+**選用的 Windows 量測工具**　等卡片穩定後，執行 [Measure-SshGlass.ps1](https://github.com/jonas7414/SSH-Glass-Monitor/blob/main/overlay/tools/Measure-SshGlass.ps1)。預設量測 20 秒，僅計入 `oxide-hud.exe` 和它直接啟動的 `ssh.exe`。可用 `-HudId` 指定外掛 PID。`CorePct` 以單一邏輯核心為基準，`SystemPct` 以整台電腦為基準。`PrivateMiB` 為平均常駐私有記憶體，`WorkingSetMiB` 會重複計入共用頁面。使用外掛不需要執行此工具。
 
 ## 自動選擇 SSH 金鑰
 
-兩種 SSH 連線方式和 **Load disks** 都會比對 `%USERPROFILE%\.ssh\config` 的 IdentityFile。支援明確的 Host 或 HostName 指向該位址的簡單別名，若有 User、Port 也須相符。支援絕對路徑和 ~/ 路徑。略過萬用字元與 Match 區段。遇到 Include、多把金鑰衝突或無相符設定，內建 SSH 會檢查預設的 id_ed25519 路徑，Windows OpenSSH 會使用 Agent 或預設金鑰。插件不掃描私鑰，也不執行設定檔中的指令。仍須由 OpenSSH 驗證主機指紋。
+兩種 SSH 連線方式和 **Load disks** 都會比對 `%USERPROFILE%\.ssh\config` 的 IdentityFile。支援明確的 Host 或 HostName 指向該位址的簡單別名，若有 User、Port 也須相符。支援絕對路徑和 ~/ 路徑。不從萬用字元區段選取金鑰。通過路由檢查後，若多把金鑰衝突或無相符設定，內建 SSH 會檢查預設的 id_ed25519 路徑，Windows OpenSSH 會使用 Agent 或預設金鑰。插件不掃描私鑰，也不執行設定檔中的指令。仍須由 OpenSSH 驗證主機指紋。
 
 OxideTerm beta.2 會隱藏已存的金鑰路徑，因此無法使用只存在 OxideTerm 的金鑰。0.2.0 手動指定的路徑會保留。若要改用自動模式，按 **Use auto key** 再按 **Save & monitor**。
 

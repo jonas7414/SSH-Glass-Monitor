@@ -57,14 +57,15 @@ def click(x, y, *, popup=None):
 
 
 HOST = os.environ.get("OXIDETERM_VERSION", "2.6.0")
-LEGACY = HOST == "2.0.10"
+LEGACY = HOST == "2.0.13"
 # Enable button, active row power button and active row uninstall button.
 ENABLE, DISABLE, REMOVE = {
-    "2.0.10": ((897, 519), (897, 519), (937, 519)),
+    "2.0.13": ((897, 519), (897, 519), (937, 519)),
     "2.6.0": ((892, 439), (892, 469), (928, 469)),
     "2.7.0-beta.4": ((879, 403), (879, 433), (915, 433)),
 }[HOST]
 streams = set()
+sampler_starts = []
 samples = []
 shells = []
 reports = []
@@ -178,6 +179,7 @@ def setup_endpoint():
         if process.command.replace("\r", "").strip() != script:
             process.exit(1)
             return
+        sampler_starts.append(time.monotonic())
         streams.add(process)
         try:
             await sample(process)
@@ -284,11 +286,15 @@ def plugin_processes(app):
 
 def manager(hwnd):
     click(29, 194)
+    for _ in range(24):
+        if title(hwnd) == "Plugin Manager":
+            break
+        time.sleep(0.2)
+    assert title(hwnd) == "Plugin Manager", title(hwnd)
     time.sleep(1)
-    assert title(hwnd) == "Plugin Manager"
 
 
-def launch(config, first=False):
+def launch(config, first=False, blocked=False):
     (DATA / "connections.json").write_text(json.dumps(config))
     app, hwnd = start_app()
     if first:
@@ -309,7 +315,24 @@ def launch(config, first=False):
         click(136, 145)
     click(427, 520)
     u.SetCursorPos(180, 610)
-    for _ in range(60):
+    if blocked:
+        # Use a real, reachable endpoint and an active terminal. A failed login
+        # or an inactive plugin must not be counted as a successful denial.
+        time.sleep(12)
+        assert title(hwnd) == "Loopback" and len(plugin_processes(app)) == 1
+        type_key(ord("Q"))
+        time.sleep(1)
+        assert any("q" in shell for shell in shells)
+        assert not sampler_starts and not samples and not streams
+        assert not u.FindWindowW("OxideGlassV1", "SSH Glass")
+        save_window("proxy-blocked", hwnd)
+        return app, hwnd, None
+    for attempt in range(60):
+        if LEGACY and attempt == 22 and not samples:
+            # A tab change refreshes event-driven session snapshots on 2.0.13.
+            assert title(hwnd) == "Loopback"
+            click(367, 46)
+            click(562, 46)
         h = u.FindWindowW("OxideGlassV1", "SSH Glass")
         if len(samples) >= 3 and h and u.IsWindowVisible(h):
             break
@@ -564,6 +587,35 @@ def split_hover(owner):
         verify_details(owner, card, destination, upper, lower)
 
 
+def guard_checks(config):
+    # A protocol fixture isolates the capability check. The host itself
+    # grants capabilities together when the user enables a native plugin.
+    manifest = json.loads((PLUGIN / "plugin.json").read_bytes())
+    required = manifest["permissions"]["capabilities"]
+    for denied in required:
+        permissions = {"capabilities": [cap for cap in required if cap != denied]}
+        kind = dict(type="activate", manifest=manifest, permissions=permissions)
+        request = dict(protocolVersion=1, requestId="test", payload=dict(requestId="test", kind=kind))
+        run = subprocess.run([PLUGIN / manifest["runtime"]["entry"]],
+                             input=(json.dumps(request) + "\n").encode(), capture_output=True,
+                             timeout=8, check=True)
+        result = json.loads(run.stdout)["payload"]["result"]
+        assert result["status"] == "error" and result["error"]["code"] == "request_rejected"
+    log("Protocol checks: missing any of the three manifest capabilities prevented activation.")
+    path = Path(os.environ["USERPROFILE"]) / ".ssh/config"
+    with path.open("x", encoding="ascii") as f:
+        f.write("Host ci-alias\n    HostName 127.0.0.1\n    ProxyJump gateway.invalid\n")
+    app, _, _ = launch(config, first=True, blocked=True)
+    close(app)
+    # Only the disposable fixture changes. Keep the endpoint and identity.
+    path.write_text("Host ci-alias\n    HostName 127.0.0.1\n", encoding="ascii")
+    app, owner, hud = launch(config)
+    assert sampler_starts and len(samples) >= 3 and u.IsWindowVisible(hud)
+    save_window("direct", owner)
+    close(app)
+    log("ProxyJump alias blocked the monitoring stream. A direct session then sampled the same server.")
+
+
 def local_import():
     # Stock 2.6.0 exposes a native preview but may leave the install pending.
     # Keep this diagnostic separate from the required directory lifecycle.
@@ -593,6 +645,7 @@ def local_import():
     before = PLUGIN.exists()
     close(app)
     app, hwnd = start_app()
+    click(176, 661)
     manager(hwnd)
     save_window("restart", hwnd)
     after = (PLUGIN / "bin/oxide-hud.exe").exists()
@@ -626,7 +679,9 @@ def lifecycle(config, app, owner, hud):
         if not streams and not plugin_processes(app):
             break
         time.sleep(0.25)
-    assert not streams and not plugin_processes(app) and not u.IsWindow(hud)
+    log(f"Disabled in {HOST}. Samples {len(samples)}, streams {len(streams)}, children {len(plugin_processes(app))}, old handle {u.IsWindow(hud)}, HUD class {bool(u.FindWindowW('OxideGlassV1', 'SSH Glass'))}")
+    assert not streams and not plugin_processes(app)
+    assert not u.FindWindowW("OxideGlassV1", "SSH Glass")
     assert not any(p.is_running() for p in tracked)
     assert PLUGIN.exists()
     save_window("stopped", owner)
@@ -637,9 +692,20 @@ def lifecycle(config, app, owner, hud):
     tracked = child.children() + [child]
     # Re-establish a live HUD before uninstalling it via Plugin Manager.
     click(560 if LEGACY else 365, 46)
-    time.sleep(8)
+    for attempt in range(48):
+        if streams and title(owner) == "Loopback":
+            break
+        if LEGACY and attempt == 22:
+            click(367, 46)
+            click(562, 46)
+        time.sleep(0.4)
     assert streams and title(owner) == "Loopback"
     manager(owner)
+    if LEGACY:
+        # Older managers try to delete the EXE before stopping the process.
+        click(*DISABLE)
+        time.sleep(3)
+        assert not streams and not plugin_processes(app)
     click(*REMOVE)
     for _ in range(40):
         if not PLUGIN.exists() and not streams and not plugin_processes(app):
@@ -656,6 +722,7 @@ def lifecycle(config, app, owner, hud):
     assert any("z" in shell for shell in shells), "SSH terminal lost during uninstall"
     close(app)
     app, hwnd = start_app()
+    click(176, 661)
     manager(hwnd)
     save_window("removed-restart", hwnd)
     assert not plugin_processes(app) and not streams and not PLUGIN.exists()
@@ -699,6 +766,9 @@ def test():
         (DATA / "plugin-config.json").write_text(json.dumps({"version": 1, "storage": storage}))
     with ZipFile(ZIP) as archive:
         archive.extractall(PLUGIN)
+    if "--guards" in sys.argv:
+        guard_checks(config)
+        return
     app, owner, hud = launch(config, True)
     if "--lifecycle" in sys.argv:
         lifecycle(config, app, owner, hud)

@@ -1,6 +1,11 @@
 name: Installed OxideTerm on Windows x64
 on:
+  workflow_dispatch:
   workflow_call:
+    inputs:
+      artifact:
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -14,9 +19,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - version: '2.0.10'
+          - version: '2.0.13'
             test: lifecycle
-            digest: 267086808134ca988433a509898ea0a5ce41d1a60bb075a339bf13fafba4dce3
+            digest: 491ee3b4f42bbeb855d443df8d6d0dfdd66261ef79a54fe996c0549e24f82009
           - version: '2.7.0-beta.4'
             test: lifecycle
             digest: 8646b1e3c2bf8f305aaab2e1a1974fabf04c15d69532d88bf84d0285ed2849cc
@@ -32,6 +37,9 @@ jobs:
           - version: '2.6.0'
             test: import
             digest: *stable
+          - version: '2.6.0'
+            test: guards
+            digest: *stable
     env:
       OXIDETERM_VERSION: ${{ matrix.version }}
     steps:
@@ -42,9 +50,19 @@ jobs:
         with:
           python-version: '3.12'
       - uses: actions/download-artifact@v4
+        if: inputs.artifact != ''
         with:
-          name: ssh-glass
+          name: ${{ inputs.artifact }}
           path: dist
+      - name: Download published assets for this checkout
+        if: inputs.artifact == ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python -c "import json;print(json.load(open('overlay/plugin.json'))['version'])")
+          gh release download "v$version" --dir dist
+          python overlay/tools/check_packages.py dist
       - name: Verify candidate hashes
         working-directory: dist
         shell: bash

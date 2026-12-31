@@ -296,22 +296,31 @@ enum Input {
 fn start_session_feed(
     ui: &mut settings::Settings,
     rx: &mpsc::Receiver<Input>,
-    deferred: &mut Option<Input>,
+    activation_id: &str,
 ) -> io::Result<Option<Value>> {
     let id = "glass-host-version";
     settings::request(id, "app", "getVersion", json!({}))?;
-    if let Ok(input) = rx.recv_timeout(Duration::from_millis(750)) {
-        if let Input::Message(reply) = &input
-            && reply["protocolVersion"] == 1
-            && reply["requestId"] == id
-            && reply["payload"]["requestId"] == id
-            && reply["payload"].get("result").is_some()
-        {
-            ui.response(id, &reply["payload"]["result"])?;
-        } else {
-            // Keep any request or EOF which raced version discovery.
-            *deferred = Some(input);
-        }
+    // A manually extracted ZIP can bypass the host's engine range check.
+    // Never activate a sampler without a supported host version.
+    let reply = rx.recv_timeout(Duration::from_millis(1500));
+    if let Ok(Input::Message(reply)) = reply
+        && reply["protocolVersion"] == 1
+        && reply["requestId"] == id
+        && reply["payload"]["requestId"] == id
+        && reply["payload"]["result"]["status"] == "ok"
+        && reply["payload"]["result"]["value"]
+            .as_str()
+            .is_some_and(settings::supported_host)
+    {
+        ui.response(id, &reply["payload"]["result"])?;
+    } else {
+        let error = "SSH Glass needs a supported OxideTerm version. Check the host version and reload the plugin.";
+        emit(
+            Some(activation_id),
+            json!({"requestId":activation_id,"result":{"status":"error",
+            "error":{"code":"unsupported_host","message":error,"recoverable":false}}}),
+        )?;
+        return Err(io::Error::new(io::ErrorKind::Unsupported, error));
     }
     ui.start()?;
     if ui.needs_session_events() {
@@ -371,7 +380,6 @@ fn run() -> io::Result<()> {
     let mut theme_id = String::new();
     let mut tree_id = String::new();
     let mut event_tree = None;
-    let mut deferred = None;
     loop {
         if active && Instant::now() >= next {
             if let Some(tree) = &event_tree {
@@ -392,7 +400,7 @@ fn run() -> io::Result<()> {
         } else {
             Duration::from_secs(60)
         };
-        let v = match deferred.take().map_or_else(|| rx.recv_timeout(timeout), Ok) {
+        let v = match rx.recv_timeout(timeout) {
             Ok(Input::Message(v)) => v,
             Ok(Input::Closed) => return Ok(()),
             #[cfg(windows)]
@@ -457,7 +465,7 @@ fn run() -> io::Result<()> {
                         }) =>
             {
                 active = true;
-                event_tree = start_session_feed(&mut ui, &rx, &mut deferred)?;
+                event_tree = start_session_feed(&mut ui, &rx, id)?;
                 if event_tree.is_some() {
                     tree_id = "tree-initial".into();
                 }
