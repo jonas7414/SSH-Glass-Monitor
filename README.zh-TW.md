@@ -31,7 +31,11 @@ v0.2.22 的相容範圍為 `>=2.0.13, <2.8.0`，包含 [OxideTerm 2.6.0 穩定�
 
 **直連需要授權。** 在 **SSH Glass → Settings** 核對主機、連接埠和帳號，按 **Allow direct SSH & save** 允許該組連線設定。若所有主機都允許直連，也可以一次勾選 **Allow automatic direct SSH for all eligible hosts**，後續符合條件的新連線就會自動監控。取消勾選會保留個別授權。跳板與代理阻擋規則仍然生效。搬移舊設定不會授予直連權限。
 
-按 **Stop** 會立即停止取樣。若寫入失敗，本次執行仍會保持停用，請在重啟前按 **Retry save** 儲存。2.2.5 起使用輪詢，工作階段清單超過 8 秒未更新會暫停監控。連續三次回覆都沒有有效曲線點時，請檢查 Linux 計數資料，再按 **Retry**。
+按 **Stop** 會立即停止取樣並撤銷該主機的個別授權。在全域授權下恢復監控，不會自動恢復個別授權。儲存 A 時停止 B，會保留 A 待確認的修改，並立即停止 B。
+
+即使設定檔是唯讀，OxideTerm 仍可能回傳記憶體中的新值。停止監控或關閉全域直連時，外掛會在偏好設定與 `%LOCALAPPDATA%\io.github.ssh-glass-monitor\stop-revision` 各記錄一份版本記號。這個小檔案不含主機名稱、金鑰或帳密，解除安裝後可能留在電腦。若啟動時記號不符，外掛會暫停沿用**所有舊授權**，請核對主機後再逐一允許直連。若看到寫入錯誤，請修正儲存權限後按 **Retry save**。若兩處都無法寫入，請在重啟前停用外掛，避免舊授權再次生效。
+
+2.2.5 起使用輪詢，工作階段清單超過 8 秒未更新會暫停監控。連續三次回覆都沒有有效曲線點時，請檢查 Linux 計數資料，再按 **Retry**。
 
 授權後，顯示 SSH 終端時，外掛可能自動建立第二條 SSH 連線。 切到其他分頁後，背景取樣仍會使用網路流量，伺服器也可能留下額外登入紀錄。請只在允許額外直連的環境啟用。選取 **Stop** 可停止該主機的監控並保持終端連線。在外掛管理器停用 SSH Glass 可停止所有監控，按垃圾桶圖示即可解除安裝。無須刪除 SSH 金鑰、連線或 OxideTerm 設定。
 
@@ -51,7 +55,7 @@ v0.2.22 的相容範圍為 `>=2.0.13, <2.8.0`，包含 [OxideTerm 2.6.0 穩定�
 
 **從 `io.github.oxide-hud` 升級**（含較早的 v0.2.22 草稿）　先停用舊版，確認搬移成功前請勿解除安裝。OxideTerm 會將 `io.github.ssh-glass-monitor` 視為獨立外掛，必須重新授權。若未搬移停止清單就開啟自動直連，先前按過 **Stop** 的主機可能恢復監控。
 
-如要保留偏好，請在**啟用新 ID 前**完全退出 OxideTerm（含系統匣），備份 `%APPDATA%\OxideTerm\plugin-config.json`。下載 [v0.2.22 離線搬移工具](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.22/SSH-Glass-0.2.22-Migrate.html) 和 [SHA-256 校驗檔](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.22/SSH-Glass-0.2.22-Migrate.html.sha256)。[受測原始碼](https://github.com/jonas7414/SSH-Glass-Monitor/blob/2290e6a96a3a846c1bc23ab1dfb4391b39a8094a/migration/SSH-Glass-Migrate.html) 的 SHA-256 為 `5282c539e6a2868b4be9933ca549ecfd2d47a92b99ec314b21e82051a1363279`。確認一致後，用 Edge 或 Chrome 開啟下載的 HTML，選取原檔。保持 OxideTerm 關閉，用下載的副本取代原檔，檔名須為 `plugin-config.json`。工具只將舊版 `glassProfiles` 下的偏好複製到新 ID，包含停止監控清單、金鑰路徑及卡片配置。新 ID 已有資料時會停止。兩份檔案都請保密。確認新設定後再移除已停用的舊版。如需還原，關閉 OxideTerm 後放回備份。
+如要保留偏好，請在**啟用新 ID 前**完全退出 OxideTerm（含系統匣），備份 `%APPDATA%\OxideTerm\plugin-config.json`。下載 [v0.2.22 離線搬移工具](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.22/SSH-Glass-0.2.22-Migrate.html) 和 [SHA-256 校驗檔](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.22/SSH-Glass-0.2.22-Migrate.html.sha256)。[受測原始碼](https://github.com/jonas7414/SSH-Glass-Monitor/blob/09e1d0c577a3884a6b440a951866a9b87d21f71c/migration/SSH-Glass-Migrate.html) 的 SHA-256 為 `f843eb41f0eb1d712794facad7825992d666e3af07ea85d5a763ce18433ba849`。確認一致後，用 Edge 或 Chrome 開啟下載的 HTML，選取原檔。保持 OxideTerm 關閉，用下載的副本取代原檔，檔名須為 `plugin-config.json`。工具只將舊版 `glassProfiles` 下的偏好複製到新 ID，包含停止監控清單、金鑰路徑及卡片配置。新 ID 已有資料時會停止。兩份檔案都請保密。確認新設定後再移除已停用的舊版。如需還原，關閉 OxideTerm 後放回備份。
 
 1. 確認 Windows OpenSSH Client 能透過金鑰或 SSH Agent 直接登入 Linux，並已在 OpenSSH 的 known_hosts 驗證主機金鑰。插件無法沿用 OxideTerm 儲存的密碼與信任紀錄。
 2. 先停用舊版。在 **Plugin Manager → Installed → Open Directory** 建立 `io.github.ssh-glass-monitor` 資料夾，將 Windows ZIP 解壓到裡面，確認第一層就有 `plugin.json`。按 **Refresh**，確認權限並啟用 **SSH Glass Monitor**。
@@ -60,7 +64,7 @@ v0.2.22 的相容範圍為 `>=2.0.13, <2.8.0`，包含 [OxideTerm 2.6.0 穩定�
 
 **新連線預設值**　優先使用內建 SSH，不相容時自動切換至 Windows OpenSSH。每 3 秒取樣，曲線顯示最近 1 分鐘，磁碟選擇根目錄 `/`，五項選用資訊預設關閉。不透明度沿用所有主機的共用設定，初始值為 65%。只有儲存設定或從卡片切換磁碟才會新增主機紀錄。
 
-**停止監控**　按 **Stop** 會記住該連線名稱，直到再次按 **Save & monitor**。若同名設定的主機、連接埠或帳號有變，請先確認新資料再儲存。
+**停止監控**　按 **Stop** 會記住該連線名稱。要恢復時，請按 **Save & monitor**，若需重新授權則按 **Allow direct SSH & save**。若同名設定的主機、連接埠或帳號有變，請先確認新資料再儲存。
 
 **沒有出現卡片時**　確認 Windows OpenSSH 可直接登入，且已核對主機指紋。開啟 **SSH Glass → Settings**，選擇對應主機查看狀態。若首次自動登入失敗，請排除問題後按 **Retry**，再切回 SSH 終端。重試會沿用目前的監控設定，不會儲存編輯中的內容。
 

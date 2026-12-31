@@ -161,6 +161,26 @@ impl Layout {
     }
 }
 
+fn revision_matches(path: &std::path::Path, cfg: &Value) -> bool {
+    let mut revision = String::new();
+    match std::fs::File::open(path) {
+        Ok(file) => {
+            file.take(65).read_to_string(&mut revision).is_ok()
+                && (1..=64).contains(&revision.len())
+                && cfg["stopRevision"].as_str() == Some(revision.as_str())
+        }
+        Err(e) => e.kind() == io::ErrorKind::NotFound && cfg.get("stopRevision").is_none(),
+    }
+}
+
+fn write_revision(path: &std::path::Path, revision: &str) -> io::Result<()> {
+    std::fs::create_dir_all(path.parent().unwrap())?;
+    // A torn or empty marker also causes a fail-closed startup.
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(revision.as_bytes())?;
+    file.sync_all()
+}
+
 #[derive(Default)]
 pub struct Settings {
     layout: Layout,
@@ -179,6 +199,11 @@ pub struct Settings {
     write_seq: u64,
     deadline: Option<Instant>,
     local_restriction: bool,
+    // A host read-back is in-memory only. Keep a separate revision, never
+    // hostnames or credentials, for detecting a rollback after a restart.
+    revision_path: Option<std::path::PathBuf>,
+    revision_failed: bool,
+    recovered: bool,
     selection_seq: u64,
     page: usize,
     ready: bool,
@@ -193,6 +218,17 @@ impl Settings {
     }
 
     pub fn start(&mut self) -> io::Result<()> {
+        #[cfg(windows)]
+        {
+            let Some(root) = std::env::var_os("LOCALAPPDATA")
+                .map(std::path::PathBuf::from)
+                .filter(|path| path.is_absolute())
+            else {
+                self.notice = "Cannot locate Local AppData. Monitoring paused.".into();
+                return self.render();
+            };
+            self.revision_path = Some(root.join(PLUGIN_ID).join("stop-revision"));
+        }
         self.opacity = 65;
         let subscribe = |id: &str, event: &str| {
             emit(
@@ -227,6 +263,8 @@ impl Settings {
         let mut draft = self.hosts.get(&self.selected).cloned().unwrap_or_default();
         if sampler::matches(&draft, saved) {
             draft = saved.clone();
+            // Consent belongs to the verified endpoint, never to editable fields.
+            draft.as_object_mut().unwrap().remove("allowDirect");
         }
         if draft.is_object() && draft["mount"].is_null() {
             draft["mount"] = json!("/");
@@ -330,6 +368,19 @@ impl Settings {
             } else {
                 value.clone()
             };
+            if let Some(path) = &self.revision_path
+                && !revision_matches(path, &self.saved)
+            {
+                // Do this before the first sync, including automatic logins.
+                // A stale file cannot tell us which host was stopped.
+                self.saved["autoDirect"] = json!(false);
+                for host in self.saved["hosts"].as_object_mut().unwrap().values_mut() {
+                    if let Some(fields) = host.as_object_mut() {
+                        fields.remove("allowDirect");
+                    }
+                }
+                self.recovered = true;
+            }
             self.opacity = self.saved["opacity"].as_u64().unwrap_or(65);
             self.ready = true;
             self.select(self.selected.clone());
@@ -351,14 +402,19 @@ impl Settings {
             {
                 if r["status"] == "ok" && self.pending.as_ref() == Some(&r["value"]) {
                     self.deadline = None;
+                    let approved = self.approved();
                     self.saved = self.pending.take().unwrap();
+                    if self.approved() != approved {
+                        self.selection_seq += 1;
+                    }
                     self.notice = if self.local_restriction {
-                        "Monitoring preferences saved."
+                        "Stopped locally. OxideTerm confirmed the change in memory only."
                     } else {
-                        "Saved. Return to the SSH terminal to see the overlay."
+                        "Applied in OxideTerm. Disk save unconfirmed."
                     }
                     .into();
-                    self.local_restriction = false;
+                    self.local_restriction = self.revision_failed;
+                    self.recovered = false;
                     self.render()?;
                 } else if n >= 4 {
                     return self.failed_write();
@@ -562,11 +618,18 @@ impl Settings {
         }
         workers.stop(shared, name);
         self.monitors.remove(name);
-        self.saved["hosts"].as_object_mut().unwrap().remove(name);
-        self.saved["stopped"][name] = json!(true);
+        // Apply only the restriction locally. Keep all unverified changes
+        // (including a different host's resume) confined to the next write.
+        let restrict = |cfg: &mut Value| {
+            cfg["hosts"].as_object_mut().unwrap().remove(name);
+            cfg["stopped"][name] = json!(true);
+        };
+        restrict(&mut self.saved);
+        let mut cfg = self.pending.take().unwrap_or_else(|| self.saved.clone());
+        restrict(&mut cfg);
         self.actual_size = false;
         self.local_restriction = true;
-        self.save(self.saved.clone())
+        self.save(cfg)
     }
     fn status_bar(&self) -> Value {
         let monitor = self.monitors.get(&self.selected);
@@ -832,9 +895,16 @@ impl Settings {
             controls.push(self.editor());
         }
         if self.ready {
+            if self.recovered {
+                controls.push(json!({"kind":"markdown","text":"Stop history could not be confirmed. Previous direct SSH approvals are paused. Review hosts before granting access again."}));
+            }
             if self.local_restriction && self.pending.is_none() {
                 controls.push(json!({"kind":"row","children":[
-                    {"kind":"readout","id":"localOnly","text":"Stopped locally. After restart, monitoring may resume. Retry saving."},
+                    {"kind":"readout","id":"localOnly","text":if self.revision_failed {
+                        "Stopped locally. Cannot write the restart safeguard. Monitoring may resume after restart."
+                    } else {
+                        "Stopped locally. Storage not confirmed. Retry saving."
+                    }},
                     {"kind":"button","id":"retrySave","label":"Retry save","size":"small","variant":"outline"}
                 ]}));
             }
@@ -863,9 +933,22 @@ impl Settings {
         }
         Ok(())
     }
-    fn save(&mut self, cfg: Value) -> io::Result<()> {
+    fn save(&mut self, mut cfg: Value) -> io::Result<()> {
         self.verify = 0;
         self.write_seq += 1;
+        if (self.local_restriction || self.recovered)
+            && let Some(path) = &self.revision_path
+        {
+            // Persist the guard first. If the host never writes this revision,
+            // the next process will reject its stale direct-login grants.
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let revision = format!("{now:x}-{:x}-{:x}", std::process::id(), self.write_seq);
+            self.revision_failed = write_revision(path, &revision).is_err();
+            cfg["stopRevision"] = json!(revision);
+        }
         self.deadline = Some(Instant::now() + Duration::from_secs(12));
         self.notice = if self.needs_session_events() {
             "Return to the terminal to finish saving."
@@ -919,6 +1002,9 @@ impl Settings {
         match (p["type"].as_str().unwrap_or(""), id) {
             ("click", "retrySave") if self.local_restriction => self.save(self.saved.clone())?,
             ("change", "autoDirect") if p["value"].is_boolean() => {
+                // Invalidate the old button even when revoking immediately
+                // changes the label before the storage reply arrives.
+                self.selection_seq += 1;
                 let mut cfg = self.saved.clone();
                 cfg["autoDirect"] = p["value"].clone();
                 if p["value"] == false {
@@ -1036,6 +1122,7 @@ impl Settings {
                 if let Some(stopped) = cfg.get_mut("stopped").and_then(Value::as_object_mut) {
                     stopped.remove(&self.selected);
                 }
+                self.selection_seq += 1;
                 cfg["hosts"][&self.selected] = self.draft.clone();
                 if self.saved["autoDirect"] != true
                     || self.saved["hosts"][&self.selected]["allowDirect"] == true
@@ -1675,5 +1762,162 @@ mod tests {
             .unwrap();
         assert_eq!(s.saved, cfg);
         assert!(s.pending.is_none());
+    }
+
+    fn two_hosts(path: Option<std::path::PathBuf>, config: &Value) -> Settings {
+        let mut s = Settings {
+            revision_path: path,
+            ..Settings::default()
+        };
+        s.response("load-glass", &json!({"status":"ok","value":config}))
+            .unwrap();
+        let tree: Vec<_> = ["a", "b"]
+            .iter()
+            .map(|name| {
+                json!({
+                    "label":name,"id":name,"connectionId":name,"terminalIds":[name],
+                    "connectionState":"active","parentId":null,
+                    "host":format!("{name}.invalid"),"port":22,"username":"demo"
+                })
+            })
+            .collect();
+        s.refresh(&json!(tree)).unwrap();
+        s
+    }
+
+    fn pair_config() -> Value {
+        json!({"autoDirect":true,"hosts":{
+            "a":{"host":"a.invalid","port":22,"username":"demo","pollSeconds":3,"allowDirect":true},
+            "b":{"host":"b.invalid","port":22,"username":"demo","pollSeconds":3}
+        }})
+    }
+
+    fn action(s: &mut Settings, kind: &str, id: &str, value: Value) {
+        s.event(
+            &json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,
+            "type":kind,"controlId":id,"value":value}}),
+        )
+        .unwrap();
+    }
+
+    fn confirm(s: &mut Settings) {
+        let id = format!("verify-{}-0", s.write_seq);
+        let value = s.pending.clone().unwrap();
+        s.response(&id, &json!({"status":"ok","value":value}))
+            .unwrap();
+        assert!(s.pending.is_none());
+    }
+
+    #[test]
+    fn a_cached_stop_readback_cannot_authorize_ssh_from_an_older_file() {
+        let dir = std::env::temp_dir().join(format!("glass-guard-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("revision");
+        let load = |cfg: &Value| two_hosts(Some(file.clone()), cfg);
+        let old = pair_config();
+        let mut s = load(&old);
+        assert!(s.approved());
+        action(&mut s, "click", "remove-0", json!("a"));
+        confirm(&mut s);
+        assert!(s.notice.contains("memory only"));
+        let updated = s.saved.clone();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            updated["stopRevision"].as_str().unwrap()
+        );
+        let fresh = load(&updated);
+        assert!(
+            !fresh.recovered
+                && fresh.saved["stopped"]["a"] == true
+                && fresh.saved["autoDirect"] == true
+        );
+        let mut stale = load(&old);
+        assert!(stale.recovered && !stale.approved());
+        assert_eq!(stale.saved["autoDirect"], false);
+        assert!(stale.saved["hosts"]["a"].get("allowDirect").is_none());
+        assert!(stale.last.to_string().contains("Stop history"));
+        let token = stale.selection_seq.to_string();
+        action(&mut stale, "click", "save", json!(token));
+        confirm(&mut stale);
+        assert!(load(&stale.saved).approved());
+        assert!(!load(&updated).approved());
+        std::fs::write(&file, b"").unwrap();
+        assert!(load(&stale.saved).recovered);
+        std::fs::remove_file(&file).unwrap();
+        assert!(load(&stale.saved).recovered);
+        // Simulate a filesystem that cannot create the marker.
+        std::fs::create_dir(&file).unwrap();
+        action(&mut s, "change", "autoDirect", json!(false));
+        confirm(&mut s);
+        assert!(s.revision_failed && s.last.to_string().contains("retrySave"));
+        std::fs::remove_dir(&file).unwrap();
+        action(&mut s, "click", "retrySave", json!(""));
+        confirm(&mut s);
+        assert!(!s.revision_failed && !load(&s.saved).recovered);
+        std::fs::remove_file(file).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn stop_resume_and_global_revoke_are_independent_of_editor_navigation() {
+        for switch in [true, false] {
+            let mut s = two_hosts(None, &pair_config());
+            assert!(s.draft.get("allowDirect").is_none());
+            action(&mut s, "click", "remove-0", json!("a"));
+            confirm(&mut s);
+            if switch {
+                change(&mut s, "host", "b");
+                change(&mut s, "host", "a");
+            }
+            let token = s.selection_seq.to_string();
+            action(&mut s, "click", "save", json!(token));
+            confirm(&mut s);
+            assert!(s.saved["hosts"]["a"].get("allowDirect").is_none());
+            let stale = s.selection_seq.to_string();
+            action(&mut s, "change", "autoDirect", json!(false));
+            confirm(&mut s);
+            assert!(!s.approved());
+            action(&mut s, "click", "save", json!(stale));
+            assert!(s.pending.is_none() && !s.approved());
+            let fresh = s.selection_seq.to_string();
+            action(&mut s, "click", "save", json!(fresh));
+            confirm(&mut s);
+            assert!(s.approved());
+        }
+    }
+
+    #[test]
+    fn stop_merges_with_unverified_profile_disk_and_layout_without_early_activation() {
+        let mut s = two_hosts(None, &pair_config());
+        let mut first = s.saved.clone();
+        first["hosts"]["a"]["pollSeconds"] = json!(60);
+        first["hosts"]["a"]["mount"] = json!("/data");
+        first["placements"] = json!([["[a.invalid]:22", 282, 20, 3000]]);
+        s.save(first.clone()).unwrap();
+        s.response("write-glass-1", &json!({"status":"ok"}))
+            .unwrap();
+        action(&mut s, "click", "remove-1", json!("b"));
+        assert_eq!(s.saved["stopped"]["b"], true);
+        assert_eq!(s.saved["hosts"]["a"]["pollSeconds"], 3);
+        s.response("verify-1-0", &json!({"status":"ok","value":first}))
+            .unwrap();
+        assert_eq!(s.saved["hosts"]["a"]["pollSeconds"], 3);
+        confirm(&mut s);
+        assert_eq!(s.saved["hosts"]["a"], first["hosts"]["a"]);
+        assert_eq!(s.saved["placements"], first["placements"]);
+        assert!(s.saved["hosts"].get("b").is_none());
+        assert_eq!(s.saved["stopped"]["b"], true);
+    }
+
+    #[test]
+    fn stopping_same_host_overrides_its_pending_save() {
+        let mut s = two_hosts(None, &pair_config());
+        change(&mut s, "pollSeconds", "60");
+        let token = s.selection_seq.to_string();
+        action(&mut s, "click", "save", json!(token));
+        action(&mut s, "click", "remove-0", json!("a"));
+        confirm(&mut s);
+        assert!(s.saved["hosts"].get("a").is_none());
+        assert_eq!(s.saved["stopped"]["a"], true);
     }
 }

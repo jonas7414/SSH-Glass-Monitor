@@ -7,7 +7,7 @@ from pathlib import Path
 summaries = {
     "sessions.read": "Matches active SSH sessions to terminal windows for automatic monitoring.",
     "ui.write": "Adds the SSH Glass sidebar and settings tab. A native process draws the floating card.",
-    "plugin.settings.write": "Saves host preferences, disk, polling interval, opacity and per-server layout.",
+    "plugin.settings.write": "Saves host preferences and layout. A local revision marker detects stale SSH approvals after restart.",
 }
 
 dest = Path(sys.argv[1])
