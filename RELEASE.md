@@ -11,7 +11,11 @@
 
 The minimum host is now **OxideTerm 2.0.13**. On Windows 2.0.10, disabling a plugin could leave its SSH connection running. Upgrade the host before installing. Older hosts may need a tab switch to refresh session information. Disable the plugin before uninstalling.
 
-Verify the Windows ZIP against its SHA-256 file. Disable any previous version, open **Plugin Manager → Installed → Open Directory** and extract the Windows ZIP into `io.github.oxide-hud`. Check that `plugin.json` is directly inside that folder. Refresh and enable SSH Glass Monitor. Existing preferences carry over. The stock 2.6.0 local ZIP importer can stall after preview. Use the folder method if this happens.
+**Moving from `io.github.oxide-hud`** (including the earlier v0.2.22 draft) — Disable the old plugin before enabling the new one. Keep the old plugin installed until you have verified the move. OxideTerm treats `io.github.ssh-glass-monitor` as a separate plugin with new permission approval. Without migration, defaults apply and previously stopped hosts can start monitoring again.
+
+To keep preferences, **before enabling the new ID**, exit OxideTerm including the tray and back up `%APPDATA%\OxideTerm\plugin-config.json`. Download the [offline settings tool](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.22/migration/SSH-Glass-Migrate.html) with **Download raw file**, open it locally in Edge or Chrome and select the original file. Replace it with the downloaded copy named `plugin-config.json` while OxideTerm is still closed. Only the old `glassProfiles` preferences are copied to the new ID, including stopped hosts, key paths and card layouts. The tool leaves existing new-ID data untouched. Keep both files private. After checking the new settings, remove the disabled old plugin. To undo the move, close OxideTerm and restore the backup.
+
+Verify the Windows ZIP against its SHA-256 file. Open **Plugin Manager → Installed → Open Directory** and extract the Windows ZIP into `io.github.ssh-glass-monitor`. Check that `plugin.json` is directly inside that folder. Refresh, review permissions and enable the new plugin. The stock 2.6.0 local ZIP importer can stall after preview. Use the folder method if this happens.
 
 The plugin runs as the current Windows user. It requires a trusted host key and non-interactive key or agent access to a Linux host. No changes to OxideTerm are required.
 

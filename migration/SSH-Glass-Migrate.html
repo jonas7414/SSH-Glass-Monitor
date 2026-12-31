@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>SSH Glass Monitor · Settings migration</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.55 system-ui,sans-serif;--accent:light-dark(#076e64,#69dfc5)}
+body{max-width:38rem;margin:6vh auto;padding:0 1.3rem}
+header{display:flex;align-items:center;justify-content:space-between;color:var(--accent);letter-spacing:.08em}
+h1{font-size:1.65rem;margin:1.5rem 0 .8rem}li{margin:.7rem 0}ol{padding-left:1.45rem}
+code{overflow-wrap:anywhere;font-size:.9em}section{border:1px solid #87989d80;border-radius:.8rem;padding:1rem}
+input{font:inherit;width:100%}button,a{color:var(--accent);font:inherit;font-weight:600;cursor:pointer}
+button{background:none;border:none}p{margin:.7rem 0}#status{font-weight:600}
+html[lang=en] [lang=zh-TW],html[lang=zh-TW] [lang=en]{display:none}
+</style>
+<header><strong>SSH GLASS MONITOR</strong><button id="language">繁體中文</button></header>
+<main>
+<h1 lang="en">Copy settings to the new plugin ID</h1>
+<h1 lang="zh-TW">將設定複製到新外掛 ID</h1>
+<code>io.github.oxide-hud → io.github.ssh-glass-monitor</code>
+<p lang="en">This offline tool adds only the saved SSH Glass profiles, stopped hosts and layouts to a copy of your file. Other plugins and permissions stay unchanged. Keep both files private.</p>
+<p lang="zh-TW">工具只在本機處理，將舊版 SSH Glass 偏好、停止監控清單與卡片位置複製到設定檔副本。其他外掛和權限不變。兩份檔案都含私人資料，請勿分享。</p>
+<ol>
+<li lang="en">Disable the old plugin before enabling the new one. Exit OxideTerm including the tray. Back up the original file in a private folder.</li>
+<li lang="zh-TW">請在啟用新版前先停用舊版，完全退出 OxideTerm（包含系統匣）。將原檔備份到私人資料夾。</li>
+<li><span lang="en">Select your own file at</span><span lang="zh-TW">選擇自己電腦上的檔案</span><br><code>%APPDATA%\OxideTerm\plugin-config.json</code></li>
+</ol>
+<section>
+<input type="file" id="file" aria-label="plugin-config.json" accept=".json">
+<p role="status" id="status"></p>
+<a id="save" hidden download="plugin-config.json"><span lang="en">Download the updated copy</span><span lang="zh-TW">下載設定檔副本</span></a>
+</section>
+<ol start="3">
+<li lang="en">With OxideTerm still closed, replace the original with the downloaded copy named <code>plugin-config.json</code>. Install and enable the new ID, then check your saved hosts. To undo, exit the app and restore the backup.</li>
+<li lang="zh-TW">保持 OxideTerm 關閉，用下載的副本取代原檔，檔名須為 <code>plugin-config.json</code>。安裝並啟用新 ID 後，核對主機設定。若要還原，關閉程式後放回備份。</li>
+</ol>
+</main>
+<script id="converter">
+function migrate(text) {
+  const prev = 'io.github.oxide-hud', next = 'io.github.ssh-glass-monitor';
+  const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const data = JSON.parse(text);
+  if (data?.version !== 1 || !object(data.storage)) throw Error('invalid');
+  if (Object.hasOwn(data.storage, next)) throw Error('exists');
+  if (data.plugins?.[prev] && data.plugins[prev].enabled !== false) throw Error('enabled');
+  const profiles = data.storage[prev]?.glassProfiles;
+  if (!profiles) throw Error('missing');
+  if (!object(profiles.hosts) || ('stopped' in profiles && !object(profiles.stopped))) throw Error('invalid');
+
+  // Insert one bucket without re-serializing unrelated data, including 64-bit numbers.
+  const matches = [...text.matchAll(/"storage"\s*:\s*\{/g)];
+  if (matches.length !== 1) throw Error('invalid');
+  const pos = matches[0].index + matches[0][0].length;
+  const bucket = JSON.stringify({glassProfiles: profiles});
+  const copy = text.slice(0, pos) + '"' + next + '":' + bucket + ',' + text.slice(pos);
+  const check = JSON.parse(copy);
+  if (JSON.stringify(check.storage[next]) !== bucket) throw Error('invalid');
+  delete check.storage[next];
+  if (JSON.stringify(check) !== JSON.stringify(data)) throw Error('invalid');
+  return copy;
+}
+</script>
+<script>
+const messages = {
+  invalid:['Unsupported file. No copy was created.', '無法辨識這份檔案，未產生副本。'],
+  exists:['New ID already has storage. Nothing was overwritten.', '新 ID 已有儲存資料，未覆寫。'],
+  enabled:['Disable the old plugin, exit OxideTerm and reopen the file.', '請停用舊版並退出 OxideTerm，再重新選取檔案。'],
+  missing:['No saved SSH Glass settings found. You can start with defaults.', '找不到舊版設定，可直接使用預設值。'],
+  local:['Save this page to your computer and open it offline.', '請先下載本網頁，在本機離線開啟。'],
+  ready:['Copy ready. The selected file is unchanged.', '副本已備妥，原檔未變更。']
+};
+const input = document.querySelector('#file'), save = document.querySelector('#save');
+let state = '', zh = navigator.language.startsWith('zh');
+function render() {
+  document.documentElement.lang = zh ? 'zh-TW' : 'en';
+  document.querySelector('#language').textContent = zh ? 'English' : '繁體中文';
+  document.querySelector('#status').textContent = state ? messages[state][Number(zh)] : '';
+}
+document.querySelector('#language').onclick = () => { zh = !zh; render(); };
+if (location.protocol !== 'file:') { input.disabled = true; state = 'local'; }
+render();
+input.onchange = async () => {
+  if (save.hasAttribute('href')) URL.revokeObjectURL(save.href);
+  save.hidden = true;
+  save.removeAttribute('href');
+  const file = input.files[0];
+  input.disabled = true;
+  try {
+    if (!file || file.name !== 'plugin-config.json' || file.size > 32 * 1024 * 1024) throw Error('invalid');
+    const text = new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
+    save.href = URL.createObjectURL(new Blob([migrate(text)], {type:'application/json'}));
+    save.hidden = false;
+    state = 'ready';
+  } catch (e) { state = Object.hasOwn(messages,e.message) ? e.message : 'invalid'; }
+  input.value = '';
+  input.disabled = false;
+  render();
+};
+</script>
+</html>

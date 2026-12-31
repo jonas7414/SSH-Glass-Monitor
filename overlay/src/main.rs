@@ -30,6 +30,7 @@ mod titles;
 #[cfg(windows)]
 mod win;
 
+const PLUGIN_ID: &str = "io.github.ssh-glass-monitor";
 const TREE_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Default, PartialEq, Eq, Hash, Debug)]
@@ -455,7 +456,7 @@ fn run() -> io::Result<()> {
         let reply = match cmd {
             "activate"
                 if !active
-                    && k["manifest"]["id"] == "io.github.oxide-hud"
+                    && k["manifest"]["id"] == PLUGIN_ID
                     && ["sessions.read", "ui.write", "plugin.settings.write"]
                         .iter()
                         .all(|cap| {
@@ -523,6 +524,12 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn runtime_identity_matches_packaged_manifest() {
+        let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
+        assert_eq!(manifest["id"], PLUGIN_ID);
+    }
+
     fn node(id: &str, name: &str) -> Value {
         json!({"id":id,"connectionId":id,"connectionState":"active","label":name,"terminalIds":[id]})
     }

@@ -9,7 +9,6 @@ const TAB: &str = "glass-settings";
 pub const TITLE: &str = "SSH Glass Settings";
 const PANEL: &str = "glass-panel";
 const KEY: &str = "glassProfiles";
-const ID: &str = "io.github.oxide-hud";
 
 fn register(kind: &str, id: &str, schema: Value) -> io::Result<()> {
     let metadata = if kind == "tab" {
@@ -19,7 +18,7 @@ fn register(kind: &str, id: &str, schema: Value) -> io::Result<()> {
     };
     emit(
         None,
-        json!({"type":"registerContribution","registration":{"pluginId":ID,"registrationId":id,"kind":kind,"metadata":metadata}}),
+        json!({"type":"registerContribution","registration":{"pluginId":PLUGIN_ID,"registrationId":id,"kind":kind,"metadata":metadata}}),
     )
 }
 pub(super) fn request(id: &str, ns: &str, method: &str, args: Value) -> io::Result<()> {
@@ -195,7 +194,7 @@ impl Settings {
             emit(
                 None,
                 json!({"type":"registerContribution","registration":{
-                    "pluginId":ID, "registrationId":id, "kind":"event-subscription",
+                    "pluginId":PLUGIN_ID, "registrationId":id, "kind":"event-subscription",
                     "metadata":{"event":event}
                 }}),
             )

@@ -10,6 +10,10 @@ on:
         description: Stage an unpublished draft on main and test its downloaded assets
         type: boolean
         default: false
+      previous_draft_sha:
+        description: Only for replacing a draft. Enter its current full target commit SHA.
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -134,11 +138,13 @@ jobs:
       - name: Check packages and generate OxideTerm catalog entry
         run: |
           (cd dist && sha256sum -c *.sha256)
+          node migration/check.mjs
           npm --prefix .catalog ci --ignore-scripts
           version=$(jq -r .version overlay/plugin.json)
-          cp -r overlay .catalog/plugins/io.github.oxide-hud
-          node .catalog/scripts/release-plugin.mjs prepare .catalog/plugins/io.github.oxide-hud
-          diff <(jq -S . overlay/plugin.json) <(jq -S . .catalog/plugins/io.github.oxide-hud/plugin.json)
+          id=$(jq -er '.id | select(test("^[a-z0-9][a-z0-9.-]+$"))' overlay/plugin.json)
+          cp -r overlay ".catalog/plugins/$id"
+          node .catalog/scripts/release-plugin.mjs prepare ".catalog/plugins/$id"
+          diff <(jq -S . overlay/plugin.json) <(jq -S . ".catalog/plugins/$id/plugin.json")
           node .catalog/scripts/release-plugin.mjs entry overlay \
             --release-url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$version" \
             --package "x86_64-pc-windows-msvc=dist/SSH-Glass-$version-Windows-x64.zip" \
@@ -177,12 +183,31 @@ jobs:
       - name: Stage and re-download verified assets without publishing or creating a tag
         env:
           GH_TOKEN: ${{ github.token }}
+          PREVIOUS_SHA: ${{ inputs.previous_draft_sha }}
         run: |
           set -euo pipefail
           tag=v$(jq -r .version overlay/plugin.json)
           (cd dist && sha256sum -c *.sha256)
-          gh release create "$tag" dist/* --draft --target "$GITHUB_SHA" \
-            --title "SSH Glass Monitor $tag" --notes-file RELEASE.md
+          if [[ -z "$PREVIOUS_SHA" ]]; then
+            gh release create "$tag" dist/* --draft --target "$GITHUB_SHA" \
+              --title "SSH Glass Monitor $tag" --notes-file RELEASE.md
+          else
+            # Refresh only an explicitly selected, unpublished draft of this version.
+            [[ "$PREVIOUS_SHA" =~ ^[0-9a-f]{40}$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" > tags.json
+            jq -e --arg ref "refs/tags/$tag" 'all(.[]; .ref != $ref)' tags.json
+            releases="repos/$GITHUB_REPOSITORY/releases"
+            gh api "$releases" > releases.json
+            id=$(jq -er --arg tag "$tag" --arg sha "$PREVIOUS_SHA" '
+              [.[] | select(.tag_name == $tag)] | select(length == 1) | .[0] |
+              select(.draft and (.prerelease | not) and .target_commitish == $sha) | .id' releases.json)
+            gh api "$releases/$id" > previous.json
+            jq -e --arg sha "$PREVIOUS_SHA" '.draft and .target_commitish == $sha' previous.json
+            diff <(jq -r '.assets[].name' previous.json | sort) <(find dist -type f -printf '%f\n' | sort)
+            gh release upload "$tag" dist/* --clobber
+            gh api -X PATCH "$releases/$id" -F draft=true -f target_commitish="$GITHUB_SHA" \
+              -F body=@RELEASE.md --silent
+          fi
           gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$tag\")" > draft.json
           jq -e --arg sha "$GITHUB_SHA" '.draft and (.prerelease | not) and .target_commitish == $sha and (.assets | length == 5)' draft.json
           mkdir checked

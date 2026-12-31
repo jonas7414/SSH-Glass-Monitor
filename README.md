@@ -45,14 +45,18 @@ The [third-party notices](overlay/THIRD_PARTY_NOTICES.txt) cover Rust dependenci
 
 ## Install on Windows x64
 
+**Moving from `io.github.oxide-hud`** (including the earlier v0.2.22 draft) — Disable the old plugin before enabling the new one. Keep the old plugin installed until you have verified the move. OxideTerm treats `io.github.ssh-glass-monitor` as a separate plugin with new permission approval. Without migration, defaults apply and previously stopped hosts can start monitoring again.
+
+To keep preferences, **before enabling the new ID**, exit OxideTerm including the tray and back up `%APPDATA%\OxideTerm\plugin-config.json`. Download the [offline settings tool](https://github.com/jonas7414/SSH-Glass-Monitor/blob/main/migration/SSH-Glass-Migrate.html) with **Download raw file**, open it locally in Edge or Chrome and select the original file. Replace it with the downloaded copy named `plugin-config.json` while OxideTerm is still closed. Only the old `glassProfiles` preferences are copied to the new ID, including stopped hosts, key paths and card layouts. The tool leaves existing new-ID data untouched. Keep both files private. After checking the new settings, remove the disabled old plugin. To undo the move, close OxideTerm and restore the backup.
+
 1. Install Windows OpenSSH Client. You need direct, non-interactive key or agent access and a verified host key in OpenSSH’s known_hosts. OxideTerm’s stored passwords and trust decisions are separate.
-2. Disable any previous version. In **Plugin Manager → Installed → Open Directory**, create `io.github.oxide-hud` and extract the Windows ZIP into it. Check that `plugin.json` sits directly in this folder. Use **Refresh** and enable **SSH Glass Monitor**. Review the native process permissions before enabling.
+2. Disable any previous version. In **Plugin Manager → Installed → Open Directory**, create `io.github.ssh-glass-monitor` and extract the Windows ZIP into it. Check that `plugin.json` sits directly in this folder. Use **Refresh** and enable **SSH Glass Monitor**. Review the native process permissions before enabling.
 3. Connect to a Linux SSH host with a unique profile name and keep the terminal visible. The card appears at the top right after a few seconds. The plugin leaves your terminal in focus on first use.
 4. To customize the card, open **SSH Glass → Settings** in the sidebar and select **SSH host**. Choose a mount in **Disk**, adjust the interval, opacity or optional details, then click **Save & monitor**.
 
 **New connections** prefer built-in SSH and switch to Windows OpenSSH automatically when needed. They use a 3-second poll interval, a one-minute chart and the root disk `/`. The five optional features start off. Opacity follows the global setting, initially 65%. A host record is created only when you save settings or change the disk on the card.
 
-**Upgrading** keeps saved profiles. Versions since 0.2.15 remember stopped profiles until you click **Save & monitor**. A host removed before 0.2.15 starts with defaults. If the host, port or username of a saved profile changes, verify the new details and save again.
+**Stopped profiles** stay stopped until you click **Save & monitor**. If the host, port or username of a saved profile changes, verify the new details and save again.
 
 **If the card is missing**, verify non-interactive Windows OpenSSH access and the server fingerprint. Open **SSH Glass → Settings** and select the host. After a failed first automatic login, fix OpenSSH access, click **Retry** and return to the SSH tab. Retry uses the current monitoring settings and leaves your edits unsaved.
 
@@ -72,7 +76,7 @@ In **Connection**, select a host, choose **1, 2, 3, 5, 10, 15, 30 or 60 seconds*
 
 ### System details and preview
 
-Select an **SSH host**, then choose the **System details** options you want. Each option defaults to off. Upgrades keep your saved choices.
+Select an **SSH host**, then choose the **System details** options you want. Each option defaults to off.
 
 | Option | What the card shows |
 | --- | --- |
@@ -178,7 +182,7 @@ Clicks pass through the readings and charts. The two handles and the disk select
 
 New connections and saved profiles without an explicit preference use **Prefer built-in SSH** by default. No setup is needed per host. Compatible monitors share one event loop without starting `ssh.exe`. Each keeps its own authentication, readings and history. The chart target stays at 30 FPS.
 
-**SSH Glass → Settings** shows **Built-in SSH**, **OpenSSH · fallback** or **Windows OpenSSH** beside **Live**. To always use Windows OpenSSH for a specific host, clear **Prefer built-in SSH** under **Connection** and click **Save & monitor**. An existing explicit opt-out stays in effect.
+**SSH Glass → Settings** shows **Built-in SSH**, **OpenSSH · fallback** or **Windows OpenSSH** beside **Live**. To always use Windows OpenSSH for a specific host, clear **Prefer built-in SSH** under **Connection** and click **Save & monitor**. A migrated opt-out stays in effect.
 
 **Key access**. The plugin verifies an exact hostname or IP entry in `known_hosts` (use `[host]:port` for nonstandard ports) before reading an unencrypted local OpenSSH private key directly. It uses a saved path, a matching IdentityFile or `~/.ssh/id_ed25519`. It never stores private key contents.
 
@@ -190,7 +194,7 @@ New connections and saved profiles without an explicit preference use **Prefer b
 
 Both SSH clients and **Load disks** look for one matching IdentityFile in `%USERPROFILE%\.ssh\config`. Use a literal Host or a simple HostName alias matching the session address, with matching User and Port when specified. Absolute and ~/ paths are supported. Wildcard blocks do not select a key. For direct routes with conflicting keys or no match, the built-in client checks the default id_ed25519 path. Windows OpenSSH uses its agent and default keys. SSH Glass does not scan private keys or execute config commands. Verify the host fingerprint in OpenSSH first.
 
-OxideTerm beta.2 hides its saved key paths. A key available only in OxideTerm cannot be reused. Existing 0.2.0 overrides are preserved until you click **Use auto key** and **Save & monitor**.
+OxideTerm beta.2 hides its saved key paths. A key available only in OxideTerm cannot be reused. To clear a migrated key path, click **Use auto key** and **Save & monitor**.
 
 ## How it works
 

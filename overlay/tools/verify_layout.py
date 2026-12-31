@@ -19,7 +19,9 @@ EXE = Path(os.environ["LOCALAPPDATA"]) / "Programs/OxideTerm/oxideterm-native.ex
 (ZIP,) = (ROOT / "dist").glob("SSH-Glass-*-Windows-x64.zip")
 OUT = ROOT / "evidence"
 OUT.mkdir(exist_ok=True)
-PLUGIN = DATA / "plugins/io.github.oxide-hud"
+PLUGIN_ID = json.loads((ROOT / "overlay/plugin.json").read_bytes())["id"]
+assert PLUGIN_ID == "io.github.ssh-glass-monitor"
+PLUGIN = DATA / "plugins" / PLUGIN_ID
 u = ct.windll.user32
 u.SetProcessDPIAware()
 u.GetForegroundWindow.restype = wt.HWND
@@ -592,16 +594,20 @@ def guard_checks(config):
     # grants capabilities together when the user enables a native plugin.
     manifest = json.loads((PLUGIN / "plugin.json").read_bytes())
     required = manifest["permissions"]["capabilities"]
-    for denied in required:
-        permissions = {"capabilities": [cap for cap in required if cap != denied]}
-        kind = dict(type="activate", manifest=manifest, permissions=permissions)
+
+    def expect_rejection(identifier, permissions):
+        kind = dict(type="activate", manifest={**manifest, "id": identifier}, permissions=permissions)
         request = dict(protocolVersion=1, requestId="test", payload=dict(requestId="test", kind=kind))
         run = subprocess.run([PLUGIN / manifest["runtime"]["entry"]],
                              input=(json.dumps(request) + "\n").encode(), capture_output=True,
                              timeout=8, check=True)
         result = json.loads(run.stdout)["payload"]["result"]
         assert result["status"] == "error" and result["error"]["code"] == "request_rejected"
-    log("Protocol checks: missing any of the three manifest capabilities prevented activation.")
+
+    expect_rejection("io.github.oxide-hud", manifest["permissions"])
+    for denied in required:
+        expect_rejection(PLUGIN_ID, {"capabilities": [cap for cap in required if cap != denied]})
+    log("Protocol checks: previous ID and each missing capability prevented activation.")
     path = Path(os.environ["USERPROFILE"]) / ".ssh/config"
     with path.open("x", encoding="ascii") as f:
         f.write("Host ci-alias\n    HostName 127.0.0.1\n    ProxyJump gateway.invalid\n")
@@ -762,9 +768,14 @@ def test():
         host = {key: config["connections"][0][key] for key in ("host", "port", "username")}
         host.update(showUsers=True, showCpuTop=True, showRamTop=True)
         profile = {"hosts": {"Loopback": host}, "opacity": 65}
-        storage = {PLUGIN.name: {"glassProfiles": profile}}
-        (DATA / "plugin-config.json").write_text(json.dumps({"version": 1, "storage": storage}))
+        storage = {"io.github.oxide-hud": {"glassProfiles": profile}}
+        fixture = json.dumps({"version": 1, "storage": storage}).encode()
+        migrated = subprocess.check_output(["node", "migration/check.mjs", "--fixture"], input=fixture)
+        assert json.loads(migrated)["storage"][PLUGIN_ID]["glassProfiles"] == profile
+        (DATA / "plugin-config.json").write_bytes(migrated)
+        log("Loaded old-ID detail preferences through the offline migration tool.")
     with ZipFile(ZIP) as archive:
+        assert json.loads(archive.read("plugin.json"))["id"] == PLUGIN_ID
         archive.extractall(PLUGIN)
     if "--guards" in sys.argv:
         guard_checks(config)

@@ -45,14 +45,18 @@ v0.2.22 的相容範圍為 `>=2.0.13, <2.8.0`，包含 [OxideTerm 2.6.0 穩定�
 
 ## Windows x64 安裝方式
 
+**從 `io.github.oxide-hud` 升級**（含較早的 v0.2.22 草稿）　先停用舊版，確認搬移成功前請勿解除安裝。OxideTerm 會將 `io.github.ssh-glass-monitor` 視為獨立外掛，必須重新授權。若直接使用預設值，先前按過 **Stop** 的主機可能恢復監控。
+
+如要保留偏好，請在**啟用新 ID 前**完全退出 OxideTerm（含系統匣），備份 `%APPDATA%\OxideTerm\plugin-config.json`。在[離線搬移工具](https://github.com/jonas7414/SSH-Glass-Monitor/blob/main/migration/SSH-Glass-Migrate.html)按 **Download raw file**，用 Edge 或 Chrome 開啟下載的 HTML，選取原檔。保持 OxideTerm 關閉，用下載的副本取代原檔，檔名須為 `plugin-config.json`。工具只將舊版 `glassProfiles` 下的偏好複製到新 ID，包含停止監控清單、金鑰路徑及卡片配置。新 ID 已有資料時會停止。兩份檔案都請保密。確認新設定後再移除已停用的舊版。如需還原，關閉 OxideTerm 後放回備份。
+
 1. 確認 Windows OpenSSH Client 能透過金鑰或 SSH Agent 直接登入 Linux，並已在 OpenSSH 的 known_hosts 驗證主機金鑰。插件無法沿用 OxideTerm 儲存的密碼與信任紀錄。
-2. 先停用舊版。在 **Plugin Manager → Installed → Open Directory** 建立 `io.github.oxide-hud` 資料夾，將 Windows ZIP 解壓到裡面，確認第一層就有 `plugin.json`。按 **Refresh**，確認權限並啟用 **SSH Glass Monitor**。
+2. 先停用舊版。在 **Plugin Manager → Installed → Open Directory** 建立 `io.github.ssh-glass-monitor` 資料夾，將 Windows ZIP 解壓到裡面，確認第一層就有 `plugin.json`。按 **Refresh**，確認權限並啟用 **SSH Glass Monitor**。
 3. 在 OxideTerm 連上名稱唯一的 Linux SSH 主機，保持終端分頁可見。幾秒後右上角會自動顯示監控卡片，首次啟用也不會跳轉到設定頁。
 4. 想調整時，從側欄開啟 **SSH Glass → Settings**，選擇 **SSH host**。可從 **Disk** 直接選磁碟，或調整取樣間隔、不透明度和選用資訊，再按 **Save & monitor**。
 
 **新連線預設值**　優先使用內建 SSH，不相容時自動切換至 Windows OpenSSH。每 3 秒取樣，曲線顯示最近 1 分鐘，磁碟選擇根目錄 `/`，五項選用資訊預設關閉。不透明度沿用所有主機的共用設定，初始值為 65%。只有儲存設定或從卡片切換磁碟才會新增主機紀錄。
 
-**升級提醒**　原有設定會保留。0.2.15 之前移除的主機會套用預設值。從 0.2.15 起，按 **Stop** 會記住該連線名稱，直到再次按 **Save & monitor**。若同名設定的主機、連接埠或帳號有變，請先確認新資料再儲存。
+**停止監控**　按 **Stop** 會記住該連線名稱，直到再次按 **Save & monitor**。若同名設定的主機、連接埠或帳號有變，請先確認新資料再儲存。
 
 **沒有出現卡片時**　確認 Windows OpenSSH 可直接登入，且已核對主機指紋。開啟 **SSH Glass → Settings**，選擇對應主機查看狀態。若首次自動登入失敗，請排除問題後按 **Retry**，再切回 SSH 終端。重試會沿用目前的監控設定，不會儲存編輯中的內容。
 
@@ -72,7 +76,7 @@ v0.2.22 的相容範圍為 `>=2.0.13, <2.8.0`，包含 [OxideTerm 2.6.0 穩定�
 
 ### 系統資訊與樣式預覽
 
-選好 **SSH host**，即可在 **System details** 個別勾選下列選項。所有選項預設都關閉，升級時會保留已儲存的選項。
+選好 **SSH host**，即可在 **System details** 個別勾選下列選項。所有選項預設都關閉。
 
 | 選項 | 浮窗顯示內容 |
 | --- | --- |
@@ -178,7 +182,7 @@ _第二張圖已累積約 8 分鐘的資料。剛開始監控時，曲線會從�
 
 新連線和未指定模式的舊設定預設勾選 **Prefer built-in SSH**，不用逐台設定。相容的連線在外掛內共用事件迴圈，無須啟動 `ssh.exe`。各連線獨立驗證、取樣並保留歷史資料，曲線目標維持 30 FPS。
 
-在 **SSH Glass → Settings** 選擇主機，**Live** 旁會顯示 **Built-in SSH**（內建）、**OpenSSH · fallback**（自動切換）或 **Windows OpenSSH**（指定使用）。若要固定使用 Windows OpenSSH，在 **Connection** 取消勾選 **Prefer built-in SSH**，再按 **Save & monitor**。原本已明確關閉的設定會保留。
+在 **SSH Glass → Settings** 選擇主機，**Live** 旁會顯示 **Built-in SSH**（內建）、**OpenSSH · fallback**（自動切換）或 **Windows OpenSSH**（指定使用）。若要固定使用 Windows OpenSSH，在 **Connection** 取消勾選 **Prefer built-in SSH**，再按 **Save & monitor**。已搬移的設定會保留這項選擇。
 
 **金鑰與信任**　外掛先核對 `known_hosts` 裡的明文主機名稱或 IP。非 22 埠要有 `[主機]:連接埠` 紀錄。驗證成功後，外掛才直接讀取本機未加密的 OpenSSH 私鑰，依序使用已存的路徑、相符的 IdentityFile 或 `~/.ssh/id_ed25519`，不保存私鑰內容。
 
@@ -190,7 +194,7 @@ _第二張圖已累積約 8 分鐘的資料。剛開始監控時，曲線會從�
 
 兩種 SSH 連線方式和 **Load disks** 都會比對 `%USERPROFILE%\.ssh\config` 的 IdentityFile。支援明確的 Host 或 HostName 指向該位址的簡單別名，若有 User、Port 也須相符。支援絕對路徑和 ~/ 路徑。不從萬用字元區段選取金鑰。通過路由檢查後，若多把金鑰衝突或無相符設定，內建 SSH 會檢查預設的 id_ed25519 路徑，Windows OpenSSH 會使用 Agent 或預設金鑰。插件不掃描私鑰，也不執行設定檔中的指令。仍須由 OpenSSH 驗證主機指紋。
 
-OxideTerm beta.2 會隱藏已存的金鑰路徑，因此無法使用只存在 OxideTerm 的金鑰。0.2.0 手動指定的路徑會保留。若要改用自動模式，按 **Use auto key** 再按 **Save & monitor**。
+OxideTerm beta.2 會隱藏已存的金鑰路徑，因此無法使用只存在 OxideTerm 的金鑰。若要清除搬移過來的手動路徑並改用自動模式，按 **Use auto key** 再按 **Save & monitor**。
 
 ## 運作方式
 
