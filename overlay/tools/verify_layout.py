@@ -271,9 +271,9 @@ def type_key(*keys):
     time.sleep(.35)
 
 
-def split_hover(owner, hud):
+def split_hover(owner):
     before = len(shells)
-    click(235, 180)
+    click(485, 180)
     type_key(0x11, 0x10, ord("D"))  # Ctrl+Shift+D splits the SSH pane vertically.
     for _ in range(50):
         if len(shells) > before:
@@ -282,7 +282,7 @@ def split_hover(owner, hud):
     time.sleep(3)
     log(f"Split title {title(owner)} opened {len(shells)-before} more SSH terminals")
     assert len(shells) == before + 1
-    click(235, 520)
+    click(485, 520)
     lower, upper = shells[-1], shells[-2]
     type_key(ord("A"))
     assert "a" in "".join(lower), (upper, lower)
@@ -295,20 +295,25 @@ def split_hover(owner, hud):
     checks = {}
     for name, dx, dy in [("bar", 186, 133), ("near", 186, 139), ("label", 39, 133),
                          ("mount", 90, 133), ("percent", 254, 133)]:
-        u.SetCursorPos(235, 520)
+        u.SetCursorPos(485, 520)
         time.sleep(.25)
         assert not details()
         u.SetCursorPos(x + round(dx*(r-x)/282), y + round(dy*(r-x)/282))
         time.sleep(.75)
         checks[name] = details()
-        if name == "bar":
-            save_window("split", owner)
         assert u.GetForegroundWindow() == owner
     type_key(ord("B"))
     log(f"Disk hover with lower pane active {checks} keyboard {upper!r} {lower!r}")
-    assert "b" in "".join(lower)
-    assert checks["bar"], checks
-    u.SetCursorPos(235, 520)
+    assert "b" in "".join(lower) and "b" not in "".join(upper)
+    assert all(checks.values()), checks
+    # Clicking the bar should reach the upper terminal. Hover alone should not.
+    assert details()
+    save_window("split", owner)
+    click(x + (r-x)*186//282, y + (r-x)*133//282)
+    type_key(ord("C"))
+    assert "c" in "".join(upper) and "c" not in "".join(lower), (upper, lower)
+    log("Click-through confirmed. Lower terminal received a and b, upper received c after click.")
+    u.SetCursorPos(485, 520)
 
 
 def test():
@@ -324,7 +329,7 @@ def test():
     with ZipFile(ZIP) as archive:
         archive.extractall(PLUGIN)
     app, owner, hud = launch(config, True)
-    split_hover(owner, hud)
+    split_hover(owner)
     close(app)
     app, owner, hud = launch(config)
     original = inspect("default", owner, hud)

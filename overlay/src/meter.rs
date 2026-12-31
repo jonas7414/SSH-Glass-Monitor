@@ -6,10 +6,10 @@ pub const WIDTH: usize = 76;
 pub const CENTER: usize = 133;
 const RADIUS: usize = 3;
 
-// Use the entire track, even when the filesystem is nearly empty.
+// The track is only six pixels tall. Keep the tooltip active across the
+// label, mount, track and percentage, without extending into adjacent rows.
 pub fn hit(x: i32, dy: i32) -> bool {
-    (LEFT as i32..(LEFT + WIDTH) as i32).contains(&x)
-        && (-(RADIUS as i32)..RADIUS as i32).contains(&dy)
+    (10..crate::placement::WIDTH - 10).contains(&x) && (-10..10).contains(&dy)
 }
 
 pub fn draw(pixels: &mut [u32], stride: usize, center: usize, theme: Theme, usage: Option<u16>) {
@@ -38,11 +38,35 @@ pub fn draw(pixels: &mut [u32], stride: usize, center: usize, theme: Theme, usag
 mod tests {
     use super::*;
     #[test]
-    fn hover_stays_on_the_meter() {
-        assert!(hit(150, -3) && hit(225, 2));
-        assert!(!hit(149, 0) && !hit(226, 0));
-        assert!(!hit(180, -4) && !hit(180, 3));
-        assert_eq!(CENTER, 133);
+    fn disk_row_includes_text_and_track_but_stops_at_adjacent_rows() {
+        for x in [14, 39, 90, 150, 186, 225, 254, 268] {
+            for dy in -10..10 {
+                assert!(hit(x, dy));
+            }
+            assert!(!hit(x, -11) && !hit(x, 10));
+        }
+        assert!(!hit(9, 0) && !hit(272, 0));
+    }
+
+    #[test]
+    fn disk_hover_follows_moved_and_scaled_cards() {
+        use crate::placement::{Frame, WIDTH};
+        for width in [160, 212, 230, WIDTH, 370, 508, 846] {
+            let frame = Frame {
+                pos: (-743, 76),
+                width,
+                height: 150 * width / WIDTH,
+            };
+            for dx in [39, 90, 186, 254] {
+                for dy in [-6, 0, 6] {
+                    let (x, y) = frame.local(
+                        frame.pos.0 + frame.scale(dx),
+                        frame.pos.1 + frame.scale(CENTER as i32 + dy),
+                    );
+                    assert!(hit(x, y - CENTER as i32));
+                }
+            }
+        }
     }
 
     #[test]
