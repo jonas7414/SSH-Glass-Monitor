@@ -11,20 +11,17 @@ jobs:
     strategy:
       matrix:
         include:
-          - group: wide
-            first: screen1920
-            second: screen1600
-          - group: medium
-            first: screen1366
-            second: screen1280
-          - group: layout
-            first: default
-            second: resized
+          - group: second
+            first: second
+            second: reset
+          - group: first
+            first: again
+            second: compact
     name: Verify ${{ matrix.group }} frames
     steps:
       - uses: actions/download-artifact@v4
         with:
-          run-id: 52926694210
+          run-id: 52926917023
           github-token: ${{ github.token }}
           name: windows-layout
           path: evidence
