@@ -604,7 +604,9 @@ unsafe fn disk_labels(
 }
 
 fn format_rate(n: f64) -> String {
-    if n >= 1048576. {
+    if n >= 1073741824. {
+        format!("{:.1} GiB/s", n / 1073741824.)
+    } else if n >= 1048576. {
         format!("{:.1} MiB/s", n / 1048576.)
     } else if n >= 1024. {
         format!("{:.1} KiB/s", n / 1024.)
@@ -644,7 +646,7 @@ unsafe fn labels(dc: HDC, last: &Sample, stamp: &Stamp) {
     DeleteObject(grip);
     for (i, key) in ["CPU", "RAM", "RX", "TX"].into_iter().enumerate() {
         let y = 42 + 22 * i as i32;
-        text(dc, 14, 53, y, theme.muted, key, DT_LEFT);
+        text(dc, 14, 53, y, theme.metrics[i], key, DT_LEFT);
         let value = if i < 2 {
             format!("{:.1}%", last.values[i])
         } else {

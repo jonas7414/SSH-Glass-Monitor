@@ -304,8 +304,9 @@ fn run() -> io::Result<()> {
                 } else {
                     &Value::Null
                 };
-                ui.refresh(tree)?;
                 sampler::sync(&shared, &mut workers, tree, &ui.saved);
+                ui.observe(&shared, &workers);
+                ui.refresh(tree)?;
                 ui.sync_disks(&shared)?;
             } else {
                 ui.response(id, r)?;
@@ -348,6 +349,9 @@ fn run() -> io::Result<()> {
                     theme_id = settings::request_theme(theme_seq)?;
                 } else {
                     ui.event(&k["event"])?;
+                    if let Some(key) = ui.retry.take() {
+                        workers.retry(&key);
+                    }
                     #[cfg(windows)]
                     ui.sync_preview(&shared);
                 }

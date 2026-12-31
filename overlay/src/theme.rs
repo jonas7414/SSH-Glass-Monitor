@@ -1,5 +1,34 @@
 use serde_json::Value;
 
+// Terminal ANSI colors can have very little contrast on the UI card,
+// especially when a light UI is paired with a dark terminal palette.
+fn luminance(rgb: u32) -> f64 {
+    let linear = |shift: u32| {
+        let x = f64::from((rgb >> shift) & 255) / 255.;
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(16) + 0.7152 * linear(8) + 0.0722 * linear(0)
+}
+
+fn readable(color: u32, bg: f64, ratio: f64) -> u32 {
+    let target = if bg < 0.179 { 255 } else { 0 };
+    // Adjust only low-contrast colors, once when the host theme changes.
+    for step in 0..=16 {
+        let channel =
+            |shift: u32| ((((color >> shift) & 255) * (16 - step) + target * step) / 16) << shift;
+        let rgb = channel(16) | channel(8) | channel(0);
+        let fg = luminance(rgb);
+        if (fg.max(bg) + 0.05) >= ratio * (fg.min(bg) + 0.05) || step == 16 {
+            return rgb;
+        }
+    }
+    color
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Theme {
     pub surface: u32,
@@ -36,21 +65,24 @@ impl Theme {
         let rgb = |v: &Value| v.as_u64().filter(|&v| v <= 0xffffff).map(|v| v as u32);
         let accent = rgb(&ui["accent"])?;
         let warning = rgb(&ui["warning"])?;
-        let text = rgb(&ui["text"])?;
+        let surface = rgb(&ui["bgCard"]).or_else(|| rgb(&ui["bg"]))?;
+        let bg = luminance(surface);
+        let text = readable(rgb(&ui["text"])?, bg, 4.5);
         Some(Self {
-            surface: rgb(&ui["bgCard"]).or_else(|| rgb(&ui["bg"]))?,
+            surface,
             text,
-            muted: rgb(&ui["textMuted"]).unwrap_or(text),
-            accent,
+            muted: readable(rgb(&ui["textMuted"]).unwrap_or(text), bg, 5.5),
+            accent: readable(accent, bg, 4.5),
             metrics: [
                 accent,
                 rgb(&terminal["magenta"]).unwrap_or(accent),
                 rgb(&terminal["cyan"]).unwrap_or(accent),
                 rgb(&terminal["yellow"]).unwrap_or(warning),
-            ],
-            success: rgb(&ui["success"])?,
-            warning,
-            error: rgb(&ui["error"])?,
+            ]
+            .map(|c| readable(c, bg, 4.5)),
+            success: readable(rgb(&ui["success"])?, bg, 3.0),
+            warning: readable(warning, bg, 3.0),
+            error: readable(rgb(&ui["error"])?, bg, 3.0),
         })
     }
 
@@ -68,6 +100,16 @@ impl Theme {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn labels_remain_readable_for_low_contrast_terminal_palettes() {
+        for surface in [0x101418, 0xf8f9fa, 0x777777] {
+            let bg = luminance(surface);
+            for rgb in [surface, 0xbec4ca, 0x374158, 0xf2d70c] {
+                let fg = luminance(readable(rgb, bg, 4.5));
+                assert!((fg.max(bg) + 0.05) / (fg.min(bg) + 0.05) >= 4.5);
+            }
+        }
+    }
     #[test]
     fn reads_active_palette_and_validates_rgb() {
         let mut tokens = json!({

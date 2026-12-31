@@ -1,4 +1,5 @@
 use super::*;
+use sampler::Health;
 use std::collections::BTreeMap;
 const PAGE_SIZE: usize = 8;
 const MAX_SAVED: usize = 100;
@@ -78,6 +79,13 @@ impl Preview {
     }
 }
 
+#[derive(PartialEq)]
+struct Monitor {
+    key: Key,
+    health: Health,
+    mounts: Vec<String>,
+}
+
 #[derive(Default)]
 pub struct Settings {
     pub saved: Value,
@@ -94,6 +102,9 @@ pub struct Settings {
     page: usize,
     ready: bool,
     actual_size: bool,
+    monitors: HashMap<String, Monitor>,
+    monitor_changed: bool,
+    pub retry: Option<Key>,
 }
 impl Settings {
     pub fn start(&mut self) -> io::Result<()> {
@@ -127,12 +138,56 @@ impl Settings {
         if draft.is_object() && draft["mount"].is_null() {
             draft["mount"] = json!("/");
         }
-        self.disks = vec!["/".into()];
-        if let Some(m) = draft["mount"].as_str().filter(|m| *m != "/") {
-            self.disks.push(m.into())
-        }
         self.draft = draft;
+        self.update_disks();
         self.notice = String::new();
+    }
+
+    fn update_disks(&mut self) {
+        self.disks = self
+            .monitors
+            .get(&self.selected)
+            .filter(|m| !m.mounts.is_empty())
+            .map_or_else(|| vec!["/".into()], |m| m.mounts.clone());
+        if let Some(mount) = self.draft["mount"].as_str()
+            && !self.disks.iter().any(|m| m == mount)
+        {
+            self.disks.truncate(127);
+            self.disks.push(mount.into());
+        }
+    }
+
+    // Keep the editor independent of sample values. A new reading only
+    // affects the form when availability or the list of mount names changes.
+    pub fn observe(&mut self, shared: &Shared, workers: &sampler::Workers) {
+        let s = shared.lock().unwrap();
+        self.monitor_changed |=
+            self.monitors.contains_key(&self.selected) && !s.targets.contains_key(&self.selected);
+        self.monitors.retain(|name, _| s.targets.contains_key(name));
+        for (name, key) in &s.targets {
+            let series = s.stats.get(key);
+            let health = workers.health(key, series);
+            let mounts = series.into_iter().flat_map(|v| v.disks.keys()).take(128);
+            if self.monitors.get(name).is_some_and(|m| {
+                m.key == *key && m.health == health && m.mounts.iter().eq(mounts.clone())
+            }) {
+                continue;
+            }
+            self.monitors.insert(
+                name.clone(),
+                Monitor {
+                    key: key.clone(),
+                    health,
+                    mounts: mounts.cloned().collect(),
+                },
+            );
+            if *name == self.selected {
+                self.monitor_changed = true;
+                if health == Health::Unavailable && self.pending.is_none() {
+                    self.notice.clear();
+                }
+            }
+        }
     }
 
     fn preview(&self) -> Preview {
@@ -170,6 +225,12 @@ impl Settings {
             self.ready = true;
             self.select(self.selected.clone());
             self.render()?;
+        } else if id == "write-glass"
+            && self.pending.is_some()
+            && self.verify == 0
+            && r["status"] == "ok"
+        {
+            request("verify-0", "storage", "get", json!({"key":KEY}))?;
         } else if id == format!("verify-{}", self.verify) && self.pending.is_some() {
             if r["status"] == "ok" && self.pending.as_ref() == Some(&r["value"]) {
                 let saved = self.pending.take().unwrap();
@@ -193,7 +254,7 @@ impl Settings {
     }
     pub fn refresh(&mut self, tree: &Value) -> io::Result<()> {
         let valid = resolve(tree);
-        self.hosts = tree
+        let hosts = tree
             .as_array()
             .into_iter()
             .flatten()
@@ -206,6 +267,14 @@ impl Settings {
             })
             .take(128)
             .collect();
+        let mut dirty = std::mem::take(&mut self.monitor_changed);
+        if dirty && self.scan.is_none() {
+            self.update_disks();
+        }
+        if self.hosts != hosts {
+            self.hosts = hosts;
+            dirty = true;
+        }
         if !(self.hosts.is_empty() && self.selected.is_empty())
             && !self
                 .hosts
@@ -213,8 +282,10 @@ impl Settings {
                 .is_some_and(|v| sampler::matches(v, &self.draft))
         {
             self.select(self.hosts.keys().next().cloned().unwrap_or_default());
+            dirty = true;
         }
         if let Some(mut disks) = self.scan.as_mut().and_then(|s| s.poll()) {
+            dirty = true;
             self.scan = None;
             if disks.is_empty() {
                 self.notice =
@@ -240,7 +311,10 @@ impl Settings {
                 json!({"key":KEY}),
             )?;
         }
-        self.render()
+        if dirty {
+            self.render()?;
+        }
+        Ok(())
     }
     // Apply menu selections only to the current session, and batch simultaneous
     // changes into one verified storage write. Never hold the lock during I/O.
@@ -314,14 +388,87 @@ impl Settings {
         let mut cfg = self.saved.clone();
         cfg["hosts"].as_object_mut().unwrap().remove(name);
         cfg["stopped"][name] = json!(true);
+        self.actual_size = false;
         self.save(cfg)
+    }
+    fn status_bar(&self) -> Value {
+        let monitor = self.monitors.get(&self.selected);
+        let stopped = self.saved["stopped"].get(&self.selected).is_some();
+        let saved = &self.saved["hosts"][&self.selected];
+        let unsaved = self.opacity != self.saved["opacity"].as_u64().unwrap_or(65)
+            || PollInterval::for_host(saved) != PollInterval::for_host(&self.draft)
+            || self.draft["mount"].as_str().unwrap_or("/")
+                != saved["mount"].as_str().unwrap_or("/")
+            || details::Fields::for_host(saved) != details::Fields::for_host(&self.draft)
+            || processes::Options::for_host(saved) != processes::Options::for_host(&self.draft)
+            || ["identityFile", "knownHostsFile"]
+                .iter()
+                .any(|k| self.draft[*k].as_str().unwrap_or("") != saved[*k].as_str().unwrap_or(""));
+        let (label, tone, message) = if stopped {
+            ("Stopped", "neutral", "Choose Save & monitor to resume.")
+        } else if self.saved["hosts"]
+            .get(&self.selected)
+            .is_some_and(|cfg| !sampler::matches(&self.draft, cfg))
+        {
+            (
+                "Review",
+                "warning",
+                "Connection changed. Verify the address and username before saving.",
+            )
+        } else {
+            match monitor.map(|m| m.health).unwrap_or(Health::Waiting) {
+                Health::Live if self.automatic() => {
+                    ("Live", "success", "Using automatic settings.")
+                }
+                Health::Live => ("Live", "success", "Using saved settings."),
+                Health::Starting => ("Starting", "info", "Waiting for the first SSH readings…"),
+                Health::Waiting => (
+                    "Waiting",
+                    "neutral",
+                    "Show the SSH terminal to start monitoring.",
+                ),
+                Health::Unavailable => (
+                    "No data",
+                    "warning",
+                    "Check OpenSSH access, host key and Linux support.",
+                ),
+            }
+        };
+        let mut items = vec![
+            json!({"kind":"statusBadge","label":label,"tone":tone,"strong":true}),
+            json!({"kind":"readout","id":"notice","text":if self.notice.is_empty() {message} else {&self.notice}}),
+        ];
+        if unsaved && !stopped && self.pending.is_none() {
+            items.push(
+                json!({"kind":"statusBadge","tone":"warning","label":"Unsaved","size":"small"}),
+            );
+        }
+        items.push(json!({"kind":"spacer"}));
+        if monitor.is_some_and(|m| m.health == Health::Unavailable) && !stopped {
+            items.push(json!({"kind":"button","id":"retry","label":"Retry","value":self.selected,
+                "icon":"refresh-cw","variant":"outline","size":"small","disabled":self.pending.is_some()}));
+        }
+        if self.automatic() {
+            items.push(json!({
+                "kind":"button","id":"stopAuto","value":self.selected,"label":"Stop",
+                "variant":"outline","size":"small","icon":"square","disabled":self.scan.is_some() || self.pending.is_some()
+            }));
+        }
+        json!({"kind":"toolbar","gap":"normal","children":items})
+    }
+
+    fn preview_button(&self) -> Value {
+        json!({"kind":"row","children":[
+            {"kind":"button","id":"preview","label":if self.actual_size {"Hide preview"} else {"Preview actual size"},
+                "icon":"eye","variant":"outline","size":"small","disabled":self.pending.is_some()}
+        ]})
     }
     fn editor(&self) -> Value {
         let hosts = self.hosts.keys().map(|n| option(n)).collect::<Vec<_>>();
         let disks = self.disks.iter().map(|m| option(m)).collect::<Vec<_>>();
         let intervals = PollInterval::CHOICES
             .into_iter()
-            .map(|s| json!({"label":format!("{s} s"), "value":s.to_string()}))
+            .map(|s| json!({"label":format!("{s} s  ·  {} chart", PollInterval::new(s).unwrap().chart_label()), "value":s.to_string()}))
             .collect::<Vec<_>>();
         let opacity = (10..=100)
             .step_by(5)
@@ -351,7 +498,7 @@ impl Settings {
                     "value":PollInterval::for_host(&self.draft).seconds().to_string(),
                     "options":intervals,"disabled":busy},
                 {"kind":"text","id":"knownHostsFile","label":"Known hosts file (optional)",
-                    "placeholder":"Default OpenSSH known_hosts",
+                    "placeholder":"Default OpenSSH known_hosts","disabled":self.pending.is_some(),
                     "value":self.draft["knownHostsFile"].as_str().unwrap_or("")},
                 {"kind":"row","children":[
                     readout("endpoint", "server", &endpoint),
@@ -359,31 +506,45 @@ impl Settings {
                 ]}
             ]
         });
-        let mut actions = vec![
-            json!({"kind":"button","id":"scan","label":"Load disks","variant":"outline",
+        let live_disks = self
+            .monitors
+            .get(&self.selected)
+            .filter(|m| m.health == Health::Live && !m.mounts.is_empty());
+        let mut actions = vec![];
+        if live_disks.is_none() || self.scan.is_some() {
+            actions.push(
+                json!({"kind":"button","id":"scan","label":"Load disks","variant":"outline",
                 "icon":"refresh-cw","size":"small","disabled":busy,"loading":self.scan.is_some()}),
-            json!({"kind":"button","id":"save","label":"Save & monitor","size":"small","disabled":busy}),
-        ];
-        if self.automatic() {
-            actions.push(json!({
-                "kind":"button","id":"stopAuto","value":self.selected,"label":"Stop",
-                "variant":"outline","size":"small","icon":"square","disabled":busy
-            }));
+            );
         }
-        let overlay = json!({
+        actions.push(
+            json!({"kind":"button","id":"save","label":"Save & monitor","size":"small",
+            "disabled":busy,"loading":self.pending.is_some()}),
+        );
+        let disk_label = match live_disks.map(|m| m.mounts.len()) {
+            Some(n) if n > 1 => format!("Disk · {n} mounts"),
+            _ => "Disk".into(),
+        };
+        let mut overlay = json!({
             "kind":"card","label":"Overlay","gap":"normal","children":[
-                {"kind":"select","id":"disk","label":"Disk","value":self.draft["mount"],
+                {"kind":"select","id":"disk","label":disk_label,"value":self.draft["mount"],
                     "options":disks,"disabled":busy},
                 {"kind":"select","id":"opacity","label":"Opacity · all hosts",
-                    "value":self.opacity.to_string(),"options":opacity},
+                    "value":self.opacity.to_string(),"options":opacity,"disabled":self.pending.is_some()},
                 {"kind":"row","children":actions}
             ]
         });
+        if cfg!(windows) {
+            overlay["children"]
+                .as_array_mut()
+                .unwrap()
+                .push(self.preview_button());
+        }
         json!({"kind":"columns","gap":"spacious","children":[connection,overlay]})
     }
 
     fn appearance(&self) -> Value {
-        let mut fields = details::OPTIONS
+        let fields = details::OPTIONS
             .iter()
             .chain(processes::OPTIONS.iter())
             .map(|(id, label)| {
@@ -391,16 +552,10 @@ impl Settings {
                 "value":self.draft[*id] == true,"disabled":self.pending.is_some()})
             })
             .collect::<Vec<_>>();
-        if cfg!(windows) {
-            fields.push(json!({"kind":"row","children":[
-                {"kind":"button","id":"preview","label":if self.actual_size {"Hide preview"} else {"Preview actual size"},
-                    "icon":"eye","variant":"outline","size":"small","disabled":self.pending.is_some()}
-            ]}));
-        }
         let preview = self.preview();
         json!({"kind":"columns","gap":"spacious","children":[
             {"kind":"card","label":"System details","gap":"normal","children":fields},
-            {"kind":"card","label":format!("Preview · Sample data · {}%",preview.opacity),
+            {"kind":"card","label":format!("Sample preview · {}%",preview.opacity),
                 "gap":"compact","children":[{"kind":"code","text":preview.layout()}]}
         ]})
     }
@@ -450,32 +605,22 @@ impl Settings {
             controls.push(json!({"kind":"emptyState","icon":"server","label":"Connect a Linux SSH host",
                 "description":"Use a unique profile name. Split panes on the same SSH connection share one monitor."}));
         } else if self.ready {
+            controls.push(self.status_bar());
             controls.push(self.editor());
         }
         if self.ready {
             controls.push(self.appearance());
+            if self.hosts.is_empty() && cfg!(windows) {
+                controls.push(self.preview_button());
+            }
         }
-        if !self.notice.is_empty() {
+        if (!self.ready || self.hosts.is_empty()) && !self.notice.is_empty() {
             controls.push(json!({"kind":"readout","id":"notice","icon":"info","text":self.notice}));
         }
         if let Some(saved) = self.saved_profiles() {
             controls.push(saved);
         }
-        let description = if self.saved["stopped"].get(&self.selected).is_some() {
-            "Monitoring stopped for this host. Choose Save & monitor to resume."
-        } else if self.automatic() {
-            "Automatic monitoring uses OpenSSH with a verified host key."
-        } else if self
-            .hosts
-            .get(&self.selected)
-            .is_some_and(|host| !sampler::matches(host, &self.saved["hosts"][&self.selected]))
-        {
-            "Connection details changed. Verify the host, port and username before saving."
-        } else {
-            "Verify the host key in OpenSSH before monitoring. SSH Glass uses a separate connection."
-        };
         let schema = json!({"kind":"form","componentVersion":1,"title":TITLE,
-            "description":description,
             "sections":[{"id":"profiles","controls":controls}]});
         if self.last != schema {
             register("tab", TAB, schema.clone())?;
@@ -516,7 +661,20 @@ impl Settings {
             return Ok(());
         }
         let value = p["value"].as_str().unwrap_or("");
+        if matches!(p["type"].as_str(), Some("change" | "input")) {
+            self.notice.clear();
+        }
         match (p["type"].as_str().unwrap_or(""), id) {
+            ("click", "retry") if value == self.selected => {
+                if let Some(m) = self.monitors.get_mut(value)
+                    && m.health == Health::Unavailable
+                    && self.saved["stopped"].get(value).is_none()
+                {
+                    self.retry = Some(m.key.clone());
+                    m.health = Health::Waiting;
+                    self.notice.clear();
+                }
+            }
             ("change", id)
                 if details::OPTIONS
                     .iter()
@@ -551,6 +709,8 @@ impl Settings {
             ("input", "knownHostsFile") if self.draft.is_object() => {
                 self.scan = None;
                 self.draft[id] = json!(value.trim().trim_matches('"'));
+                // Refresh the badge on the next tree tick, not on every keystroke.
+                self.monitor_changed = true;
                 return Ok(());
             }
             ("click", "scan") if self.draft.is_object() && self.scan.is_none() => {
@@ -872,7 +1032,11 @@ mod tests {
         assert_eq!(s.draft["mount"], "/");
         assert_eq!(s.opacity, 65);
         assert_eq!(
-            s.editor()["children"][1]["children"][2]["children"][2]["id"],
+            s.status_bar()["children"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()["id"],
             "stopAuto"
         );
         click(&mut s, "stopAuto", "other");
@@ -920,6 +1084,53 @@ mod tests {
         );
         assert_eq!(s.draft["mount"], "/data");
         assert_eq!(s.draft["pollSeconds"], 60);
+    }
+
+    #[test]
+    fn live_mounts_and_feedback_follow_only_the_selected_host() {
+        let mut s = Settings::default();
+        s.response("load-glass", &json!({"status":"ok","value":null}))
+            .unwrap();
+        let node = json!({"label":"lab","id":"n","connectionId":"c","connectionState":"active",
+            "host":"localhost","port":2222,"username":"dev","terminalIds":["1"]});
+        let mut other = node.clone();
+        other["label"] = json!("other");
+        other["id"] = json!("o");
+        let tree = json!([node, other]);
+        let key = resolve(&tree)["lab"].clone();
+        s.monitors.insert(
+            "lab".into(),
+            Monitor {
+                key: key.clone(),
+                health: Health::Live,
+                mounts: vec!["/".into(), "/home".into()],
+            },
+        );
+        s.refresh(&tree).unwrap();
+        assert_eq!(s.disks, ["/", "/home"]);
+        assert_eq!(s.status_bar()["children"][0]["label"], "Live");
+        assert!(!s.editor().to_string().contains("Load disks"));
+        assert!(!s.status_bar().to_string().contains("Unsaved"));
+        change(&mut s, "pollSeconds", "60");
+        assert!(s.status_bar().to_string().contains("Unsaved"));
+        assert!(s.editor().to_string().contains("20m chart"));
+        change(&mut s, "host", "other");
+        assert_eq!(s.disks, ["/"]);
+        assert_eq!(s.status_bar()["children"][0]["label"], "Waiting");
+        assert!(s.editor().to_string().contains("Load disks"));
+        change(&mut s, "host", "lab");
+        s.monitors.get_mut("lab").unwrap().health = Health::Unavailable;
+        assert!(s.status_bar().to_string().contains("Retry"));
+        for name in ["other", "lab"] {
+            s.event(
+                &json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,
+                "type":"click","controlId":"retry","value":name}}),
+            )
+            .unwrap();
+            assert_eq!(s.retry.is_some(), name == "lab");
+        }
+        assert_eq!(s.retry, Some(key));
+        assert!(s.pending.is_none());
     }
 
     #[test]

@@ -4,20 +4,20 @@
 
 用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、取樣間隔、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-[下載 Windows x64 v0.2.15](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.15/SSH-Glass-0.2.15-Windows-x64.zip)
+[下載 Windows x64 v0.2.16](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.16/SSH-Glass-0.2.16-Windows-x64.zip)
 
 ## 安裝到 OxideTerm 2.7.0-beta.2
 
 1. 確認 Windows OpenSSH Client 能透過金鑰或 SSH Agent 直接登入 Linux，並已在 OpenSSH 的 known_hosts 驗證主機金鑰。插件無法沿用 OxideTerm 儲存的密碼與信任紀錄。
 2. 先停用舊版。在 **Plugin Manager → Installed → Open Directory** 建立 `io.github.oxide-hud` 資料夾，將 Windows ZIP 解壓到裡面，確認第一層就有 `plugin.json`。按 **Refresh**，確認權限並啟用 **SSH Glass Monitor**。
 3. 在 OxideTerm 連上名稱唯一的 Linux SSH 主機，保持終端分頁可見。幾秒後右上角會自動顯示監控卡片，首次啟用也不會跳轉到設定頁。
-4. 想調整時，從側欄開啟 **SSH Glass → Settings**，選擇 **SSH host**。可按 **Load disks** 選磁碟，或調整取樣間隔、不透明度和選用資訊，再按 **Save & monitor**。
+4. 想調整時，從側欄開啟 **SSH Glass → Settings**，選擇 **SSH host**。可從 **Disk** 直接選磁碟，或調整取樣間隔、不透明度和選用資訊，再按 **Save & monitor**。
 
 **新連線預設值**　每 3 秒取樣，曲線顯示最近 1 分鐘，磁碟選擇根目錄 `/`，五項選用資訊預設關閉。不透明度沿用所有主機的共用設定，初始值為 65%。只有儲存設定或從卡片切換磁碟才會新增主機紀錄。
 
-**升級提醒**　原有設定會保留。舊版按 **Stop** 只會刪除設定，因此曾停止的主機也會視為新主機。從這版起，按 **Stop** 會記住該連線名稱，直到再次按 **Save & monitor**。若同名設定的主機、連接埠或帳號有變，請先確認新資料再儲存。
+**升級提醒**　原有設定會保留。0.2.15 之前移除的主機會套用預設值。從 0.2.15 起，按 **Stop** 會記住該連線名稱，直到再次按 **Save & monitor**。若同名設定的主機、連接埠或帳號有變，請先確認新資料再儲存。
 
-**沒有出現卡片時**　確認 Windows OpenSSH 可直接登入，且已核對主機指紋。若新主機首次自動登入失敗，插件會暫停嘗試。排除問題後重新連線或按 **Save & monitor** 即可重試。
+**沒有出現卡片時**　確認 Windows OpenSSH 可直接登入，且已核對主機指紋。開啟 **SSH Glass → Settings**，選擇對應主機查看狀態。若首次自動登入失敗，請排除問題後按 **Retry**，再切回 SSH 終端。重試會沿用目前的監控設定，不會儲存編輯中的內容。
 
 **beta.2 匯入限制** — 原版 Linux 測試兩次都能預覽 ZIP，但按 Install 後會停在安裝中，請使用上面的解壓方式。新版不讀取 0.1.0 的 hud.json。
 
@@ -25,9 +25,13 @@
 
 ![新連線的預設值與停止監控按鈕，原版 OxideTerm Linux beta.2](evidence/settings-auto.png)
 
+狀態列會跟著選取的主機更新。**Waiting** 表示要先切回 SSH 終端，**Starting** 表示正在等待首批資料，**Live** 表示已收到近期讀數。**No data** 時可重試。**Review** 提醒你核對變動的位址、連接埠或帳號，**Stopped** 表示已停止監控。看到 **Unsaved** 表示修改還沒生效。
+
+**Disk** 會沿用目前的監控資料列出掛載點。沒有即時清單時，可按 **Load disks** 另外建立短暫的 SSH 連線讀取。取樣選單會在每個間隔旁標出曲線涵蓋的時間。
+
 在 **Connection** 選擇主機，從 [**SSH poll interval** 下拉選單](evidence/settings-poll.png) 選擇 **1、2、3、5、10、15、30 或 60 秒**，再按 **Save & monitor**。每台主機各自保存間隔，未設定的主機沿用 3 秒。只改間隔時會沿用現有監控連線，圖表歷史也會保留。
 
-**Connection** 和 **Overlay** 在窄視窗會自動排成單欄。**Saved hosts** 每頁顯示 8 台主機。滑鼠移到縮短的名稱或路徑可查看全文。**Connected** 表示 OxideTerm 中有相符的 SSH 工作階段。自動監控的主機可在 **Overlay** 按 **Stop**，已儲存的主機則在 **Saved hosts** 按 **Stop**。這會移除該主機的監控設定，原有 SSH 終端會保持連線。
+**Connection** 和 **Overlay** 在窄視窗會自動排成單欄。**Saved hosts** 每頁顯示 8 台主機。滑鼠移到縮短的名稱或路徑可查看全文。**Connected** 表示 OxideTerm 中有相符的 SSH 工作階段。自動監控的主機可在頂端狀態列按 **Stop**，已儲存的主機則在 **Saved hosts** 按 **Stop**。這會移除該主機的監控設定，原有 SSH 終端會保持連線。
 
 ### 系統資訊與樣式預覽
 
@@ -65,13 +69,17 @@
 
 ## 監控浮窗與磁碟用量
 
-浮窗和磁碟選單共用不透明度設定，配色跟隨 OxideTerm 主題。選擇「跟隨系統」後，兩者會隨 Windows 切換深淺色。
+浮窗和磁碟選單共用不透明度設定，配色跟隨 OxideTerm 主題。選擇「跟隨系統」後，兩者會隨 Windows 切換深淺色。CPU、RAM、RX、TX 標籤會和各自的曲線同色，若和卡片背景的對比過低，插件會調整顏色。
+
+![深色卡片與系統資訊](evidence/monitor-dark.png) ![淺色卡片與系統資訊](evidence/monitor-light.png)
+
+_0.2.16 在 Wine 下連線到本機 SSH 測試主機，使用範例登入紀錄。下方磁碟操作示範沿用 0.2.8 的模擬數據。_
 
 - **切換磁碟**　有多個掛載點時，點 **Disk** 左側的箭頭，再選取路徑。勾號代表目前的選擇。插件會記住每台主機的選擇，無須重新登入 SSH。
 - **查看容量**　將滑鼠移到浮窗或選單的用量條上約 0.2 秒，即可查看完整掛載路徑、已用空間（Used）、可用空間（Available）與總容量（Total）。長路徑會自動換行。提示不攔截點擊，移開滑鼠就會收起。
 - **判讀顏色**　使用率低於 70% 時顯示主題的正常色，70–89% 使用警告色，90% 起使用錯誤色。缺少讀數時顯示空條與「—」。
 
-以下為 Windows 版示範，主機與數值均為模擬資料。觀看 12 秒操作示範（[深色](https://github.com/jonas7414/SSH-Glass-Monitor/blob/main/overlay/evidence/ssh-glass-demo-dark.gif) · [淺色](https://github.com/jonas7414/SSH-Glass-Monitor/blob/main/overlay/evidence/ssh-glass-demo-light.gif)）。
+觀看 12 秒操作示範（[深色](https://github.com/jonas7414/SSH-Glass-Monitor/blob/main/overlay/evidence/ssh-glass-demo-dark.gif) · [淺色](https://github.com/jonas7414/SSH-Glass-Monitor/blob/main/overlay/evidence/ssh-glass-demo-light.gif)）。
 
 | 功能 | 深色 | 淺色 |
 | --- | --- | --- |
@@ -127,7 +135,7 @@ OxideTerm beta.2 會隱藏已存的金鑰路徑，因此無法使用只存在 Ox
 
 ## 運作方式
 
-Rust 原生插件透過 `sessions.read` 比對工作階段、`ui.write` 建立設定頁，並用 `plugin.settings.write` 保存設定。讀取磁碟會短暫連線。插件會為符合條件的可見 SSH 節點另開一條監控連線，按各主機設定的間隔取樣。請維持分頁標題與連線名稱一致。可以關閉 Monitor 面板。
+Rust 原生插件透過 `sessions.read` 比對工作階段、`ui.write` 建立設定頁，並用 `plugin.settings.write` 保存設定。插件會為符合條件的可見 SSH 節點另開一條監控連線，按各主機設定的間隔取樣。請維持分頁標題與連線名稱一致。可以關閉 Monitor 面板。
 
 在原版 Linux beta.2 實際開啟、拉出和合併分頁。測試程式將插件通訊轉送到 Wine 下的 Windows 執行檔，並依實際視窗數量建立 Win32 測試視窗。全程只有一條 OpenSSH 監控連線讀取 Linux 數據。測試程式不隨插件安裝。原生 Windows 端到端測試尚未完成。
 

@@ -38,12 +38,48 @@ pub struct Workers {
     unconfirmed: HashSet<Key>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Health {
+    Waiting,
+    Starting,
+    Live,
+    Unavailable,
+}
+
+impl Workers {
+    pub fn health(&self, key: &Key, series: Option<&Series>) -> Health {
+        let Some(w) = self.live.get(key) else {
+            return if self.unconfirmed.contains(key) {
+                Health::Unavailable
+            } else {
+                Health::Waiting
+            };
+        };
+        if w.exited {
+            return Health::Unavailable;
+        }
+        match series.and_then(|s| s.points.back()) {
+            Some(p) if p.time.elapsed() <= p.poll.stale_after() => Health::Live,
+            Some(_) => Health::Unavailable,
+            None => Health::Starting,
+        }
+    }
+
+    // A manual retry still has to pass the ordinary visibility, endpoint
+    // and OpenSSH checks on the next tree update.
+    pub fn retry(&mut self, key: &Key) {
+        self.unconfirmed.remove(key);
+        self.live.remove(key);
+    }
+}
+
 struct Worker {
     child: Child,
     config: Value,
     sampling: Sampling,
     changes: Arc<mpsc::Sender<Update>>,
     last: Instant,
+    exited: bool,
     heartbeats: mpsc::Receiver<()>,
 }
 impl Drop for Worker {
@@ -91,13 +127,15 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
         unconfirmed,
     } = pool;
     let mut targets = resolve(tree);
+    let nodes: HashMap<_, _> = tree
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| Some((n["label"].as_str()?, n)))
+        .collect();
     let mut configs = HashMap::new();
     targets.retain(|name, k| {
-        let Some(node) = tree.as_array().and_then(|nodes| {
-            nodes
-                .iter()
-                .find(|n| n["id"] == k.node && n["label"] == *name)
-        }) else {
+        let Some(node) = nodes.get(name.as_str()) else {
             return false;
         };
         let Some(mut transport) = profile(cfg, name, node) else {
@@ -148,11 +186,15 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
             w.sampling = *sampling;
             w.last = Instant::now();
         }
-        while w.heartbeats.try_recv().is_ok() {
-            unconfirmed.remove(key);
-            w.last = Instant::now()
+        match w.heartbeats.try_recv() {
+            Ok(()) => {
+                unconfirmed.remove(key);
+                w.last = Instant::now();
+            }
+            Err(mpsc::TryRecvError::Disconnected) => w.exited = true,
+            Err(mpsc::TryRecvError::Empty) => {}
         }
-        if unconfirmed.contains(key) && w.child.try_wait().ok().flatten().is_some() {
+        if unconfirmed.contains(key) && w.exited {
             // Reap a failed initial login promptly. Only a saved profile retries.
             return false;
         }
@@ -328,6 +370,7 @@ fn spawn(shared: Shared, key: Key, cfg: Value, sampling: Sampling) -> io::Result
         sampling,
         changes: Arc::new(changes),
         last: Instant::now(),
+        exited: false,
         heartbeats: rx,
     })
 }
@@ -496,6 +539,29 @@ pub struct Scan {
     child: Child,
     data: mpsc::Receiver<Vec<String>>,
     start: Instant,
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn network_totals_skip_loopback_even_when_counters_fill_the_column() {
+    // Linux uses fixed minimum widths, so the RX count can touch the colon.
+    let fixture = r#"exec 3<<'NET'
+    lo:987654321 0 0 0 0 0 0 0 123456789 0
+  eth0:123456789 0 0 0 0 0 0 0 100 0
+  eth1:      11 0 0 0 0 0 0 0  12 0
+NET
+exec 0<<'POLL'
+
+POLL
+"#;
+    let script = include_str!("sample.sh").replace("/proc/net/dev", "/dev/fd/3");
+    let out = Command::new("sh")
+        .args(["-c", &format!("{fixture}{script}")])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let sample = String::from_utf8(out.stdout).unwrap();
+    assert!(sample.lines().any(|line| line == "N 123456800 112"));
 }
 impl Drop for Scan {
     fn drop(&mut self) {

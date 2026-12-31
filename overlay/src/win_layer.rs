@@ -73,23 +73,40 @@ impl Layer {
         // backgrounds. Only the corners need fractional pixel coverage.
         let edge = chart::over(theme.muted, surface, 44) & 0xffffff;
         let rim = chart::over(edge, 0, alpha);
-        for (n, px) in self.pixels().iter_mut().enumerate() {
-            let x = n as i32 % WIDTH;
-            let y = n as i32 / WIDTH;
-            let dx = x.min(WIDTH - x - 1);
+        for (y, row) in self
+            .pixels()
+            .as_chunks_mut::<{ WIDTH as usize }>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let y = y as i32;
             let dy = y.min(h - y - 1);
-            if dx < 10 && dy < 10 {
+            let pad = if dy < 10 { 10 } else { 1 };
+            let end = row.len() - pad;
+            for px in &mut row[pad..end] {
+                *px = if *px & 0xffffff == surface {
+                    bg
+                } else {
+                    *px | 0xff000000
+                };
+            }
+            if dy == 0 {
+                row[pad..end].fill(rim);
+            }
+            row[0] = rim;
+            row[WIDTH as usize - 1] = rim;
+            if dy >= 10 {
+                continue;
+            }
+            for dx in 0..10 {
                 let d = ((9.5 - dx as f32).powi(2) + (9.5 - dy as f32).powi(2)).sqrt();
                 let coverage = (10.5 - d).clamp(0., 1.);
                 let border = ((d - 8.5) * 44.).clamp(0., 44.) as u8;
                 let rgb = chart::over(theme.muted, surface, border) & 0xffffff;
-                *px = chart::over(rgb, 0, (alpha as f32 * coverage) as u8);
-            } else if dx == 0 || dy == 0 {
-                *px = rim;
-            } else if *px & 0xffffff == surface {
-                *px = bg;
-            } else {
-                *px |= 0xff000000;
+                let corner = chart::over(rgb, 0, (alpha as f32 * coverage) as u8);
+                row[dx] = corner;
+                row[WIDTH as usize - 1 - dx] = corner;
             }
         }
     }

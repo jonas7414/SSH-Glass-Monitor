@@ -55,7 +55,6 @@ impl PollInterval {
         self.period() + Duration::from_secs(5)
     }
 
-    #[cfg(any(windows, test))]
     pub fn stale_after(self) -> Duration {
         self.period() + Duration::from_secs(7)
     }

@@ -11,10 +11,27 @@ pub const TOP: usize = 32;
 const STEP: usize = 22;
 pub const BOTTOM: usize = TOP + 3 * STEP + H;
 const SPAN: f64 = 103.;
+const SUBPIXELS: f64 = 4.;
+type Mask = [[u8; W * H]; 4];
+
+struct Raster {
+    step: Option<usize>,
+    mask: Box<Mask>,
+}
+
+impl Default for Raster {
+    fn default() -> Self {
+        Self {
+            step: None,
+            mask: Box::new([[0; W * H]; 4]),
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Chart {
     samples: Samples,
+    cache: [Raster; 2],
     scale: [f64; 4],
     old_scale: [f64; 4],
     palette: Option<Box<[[u32; 256]; 4]>>,
@@ -35,6 +52,9 @@ impl Chart {
         };
         self.scale = scale;
         self.samples = data;
+        for raster in &mut self.cache {
+            raster.step = None;
+        }
     }
 
     pub fn latest(&self) -> &Sample {
@@ -62,43 +82,52 @@ impl Chart {
                     std::array::from_fn(|a| over(color, bg, a as u8))
                 })));
         }
-        let palette = self.palette.as_ref().unwrap();
-        let mut changed = false;
         let last = self.latest();
-        let pixels_per_sec = SPAN / last.poll.chart_window().as_secs_f64();
-        let hold = (last.poll.period().as_secs_f64() * pixels_per_sec) as f32;
+        let speed = SPAN / last.poll.chart_window().as_secs_f64();
         let elapsed = now.saturating_duration_since(last.time).as_secs_f64();
-        // Ease the new tip and network scale briefly. Numeric readings always
-        // show the unmodified sample, even during this transition.
+        let shift = elapsed * speed;
         let t = (elapsed / 0.32).min(1.);
         let ease = t * t * (3. - 2. * t);
+        // The first 320 ms change line geometry. Afterwards the same trace
+        // simply scrolls. Keep the two coverage maps bracketing this frame
+        // and interpolate between them without snapping to whole pixels.
+        let step = shift * SUBPIXELS;
+        let left = step as usize;
+        let moving = t == 1.;
+        let (base, mix) = if moving {
+            (left % 2, (step.fract() * 256.).round() as u16)
+        } else {
+            (0, 0)
+        };
+        for i in 0..=usize::from(moving && mix != 0) {
+            let slot = &mut self.cache[(base + i) % 2];
+            let wanted = moving.then_some(left + i);
+            if wanted.is_some() && slot.step == wanted {
+                continue;
+            }
+            slot.step = wanted;
+            let offset = wanted.map_or(shift, |s| s as f64 / SUBPIXELS);
+            rasterize(
+                &mut slot.mask,
+                &self.samples,
+                self.old_scale,
+                self.scale,
+                speed,
+                offset,
+                ease,
+            );
+        }
+        let palette = self.palette.as_ref().unwrap();
+        let mut changed = false;
         for (index, colors) in palette.iter().enumerate() {
-            let mut mask = [0u8; W * H];
-            let mut prev = None;
-            for point in &self.samples {
-                let age = now.saturating_duration_since(point.time).as_secs_f64();
-                let x = (2. + SPAN - age * pixels_per_sec) as f32;
-                let normalized = |s: f64| (point.values[index] / s).min(1.);
-                let from = normalized(self.old_scale[index]);
-                let to = normalized(self.scale[index]);
-                let mut y = (17. - 15. * (from + (to - from) * ease)) as f32;
-                if let Some((older, gap, px, py)) = prev
-                    && point.time.duration_since(older) <= gap
-                {
-                    if point.time == last.time {
-                        y = py + (y - py) * ease as f32;
-                    }
-                    stroke(&mut mask, (px, py), (x, y));
-                }
-                prev = Some((point.time, point.poll.chart_gap(), x, y));
-            }
-            if let Some((_, _, x, y)) = prev {
-                // Hold the last value for at most one nominal sample period.
-                stroke(&mut mask, (x, y), ((x + hold).min(105.), y));
-            }
-            for (row, alpha) in mask.as_chunks::<W>().0.iter().enumerate() {
+            let a = &self.cache[base].mask[index];
+            let b = &self.cache[1 - base].mask[index];
+            for row in 0..H {
                 let start = (TOP + STEP * index + row) * stride + LEFT;
-                for (px, &amount) in pixels[start..start + W].iter_mut().zip(alpha) {
+                let line = &mut pixels[start..start + W];
+                let src = row * W..(row + 1) * W;
+                for ((px, &x), &y) in line.iter_mut().zip(&a[src.clone()]).zip(&b[src]) {
+                    let amount = (u16::from(x) * (256 - mix) + u16::from(y) * mix + 128) >> 8;
                     let next = colors[amount as usize];
                     if *px != next {
                         *px = next;
@@ -108,6 +137,46 @@ impl Chart {
             }
         }
         changed
+    }
+}
+
+fn rasterize(
+    mask: &mut Mask,
+    data: &Samples,
+    old: [f64; 4],
+    scale: [f64; 4],
+    speed: f64,
+    shift: f64,
+    ease: f64,
+) {
+    mask.fill([0; W * H]);
+    let last = data.back().unwrap();
+    let mut previous: Option<(&Sample, f32, [f32; 4])> = None;
+    for point in data {
+        let age = last.time.duration_since(point.time).as_secs_f64();
+        let x = (2. + SPAN - shift - age * speed) as f32;
+        let mut ys = std::array::from_fn(|i| {
+            let to = (point.values[i] / scale[i]).min(1.);
+            let from = (point.values[i] / old[i]).min(1.);
+            (17. - 15. * (from + (to - from) * ease)) as f32
+        });
+        if let Some((prior, px, py)) = previous
+            && point.time.duration_since(prior.time) <= prior.poll.chart_gap()
+        {
+            for i in 0..4 {
+                if point.time == last.time {
+                    ys[i] = py[i] + (ys[i] - py[i]) * ease as f32;
+                }
+                stroke(&mut mask[i], (px, py[i]), (x, ys[i]));
+            }
+        }
+        previous = Some((point, x, ys));
+    }
+    if let Some((_, x, ys)) = previous {
+        let hold = (last.poll.period().as_secs_f64() * speed) as f32;
+        for (row, y) in mask.iter_mut().zip(ys) {
+            stroke(row, (x, y), ((x + hold).min(105.), y));
+        }
     }
 }
 
@@ -243,6 +312,34 @@ mod tests {
             }
         }
         assert!(changed > 0);
+    }
+
+    #[test]
+    fn cached_scroll_matches_a_fresh_chart_across_skips_and_replacements() {
+        let start = Instant::now();
+        let mut chart = Chart::default();
+        let mut actual = vec![0; 282 * 150];
+        for value in [10., 90.] {
+            let data: Samples = (0..=20)
+                .map(|n| {
+                    point(
+                        start + Duration::from_secs(3 * n),
+                        if n % 2 == 0 { value } else { 45. },
+                    )
+                })
+                .collect();
+            chart.set_samples(data.clone());
+            for ms in [320, 333, 480, 1050, 2100, 2222, 4600] {
+                let time = chart.latest().time + Duration::from_millis(ms);
+                let mut fresh = Chart::default();
+                let mut expected = vec![0; 282 * 150];
+                fresh.set_samples(data.clone());
+                fresh.draw(time, &mut expected, 282, 0x90606060, COLORS);
+                chart.draw(time, &mut actual, 282, 0x90606060, COLORS);
+                assert!(actual == expected);
+                assert!(!chart.draw(time, &mut actual, 282, 0x90606060, COLORS));
+            }
+        }
     }
 
     #[test]

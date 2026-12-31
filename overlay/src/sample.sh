@@ -68,10 +68,35 @@ while IFS= read -r tick; do
       echo END || exit 1
       continue;;
   esac
-  awk '/^cpu /{printf "C %.0f %.0f\n",$2+$3+$4+$5+$6+$7+$8+$9,$5+$6;exit}' /proc/stat
-  awk '/^MemTotal:/{t=$2}/^MemAvailable:/{a=$2} END{if(t&&a)print "M",t,a}' /proc/meminfo
-  awk -F '[: ]+' '/:/ && $0 !~ /^[ ]*lo:/{sub(/^[ ]*/,""); r+=$2;s+=$10} END{printf "N %.0f %.0f\n",r,s}' /proc/net/dev
-  awk '{print "T",$1}' /proc/uptime
+  # One awk process reads the kernel counters while df enumerates mounts.
+  # Redirected getline leaves NR and the field separator for df untouched.
+  df -P -k | awk '
+  BEGIN {
+    if ((getline < "/proc/stat")>0 && $1=="cpu" && NF>=9)
+      printf "C %.0f %.0f\n",$2+$3+$4+$5+$6+$7+$8+$9,$5+$6
+    close("/proc/stat")
+    while ((getline < "/proc/meminfo")>0) {
+      if ($1=="MemTotal:") total=$2
+      if ($1=="MemAvailable:") avail=$2
+      if (total && avail!="") break
+    }
+    close("/proc/meminfo")
+    if (total && avail!="") print "M",total,avail
+    while ((getline < "/proc/net/dev")>0) {
+      if (!index($0,":") || $0 ~ /^[[:space:]]*lo:/) continue
+      sub(/^[[:space:]]*[^:]+:[[:space:]]*/, "")
+      if (NF>=9) {rx+=$1; tx+=$9}
+    }
+    close("/proc/net/dev")
+    printf "N %.0f %.0f\n",rx,tx
+    if ((getline < "/proc/uptime")>0) print "T",$1
+    close("/proc/uptime")
+  }
+  NR>1 && ($1 ~ /^\/dev\// || $6=="/"){
+    path=$0
+    for(i=1;i<=5;i++) sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+/, "", path)
+    print "D",$5,$2,$3,$4,path
+  }'
   case "$tick" in
     *b*)
       if [ -z "$boot" ]; then
@@ -101,10 +126,5 @@ while IFS= read -r tick; do
         } END {print "U",users+0,sessions+0}'
       fi;;
   esac
-  df -P -k | awk 'NR>1 && ($1 ~ /^\/dev\// || $6=="/"){
-    path=$0
-    for(i=1;i<=5;i++) sub(/^[[:space:]]*[^[:space:]]+[[:space:]]+/, "", path)
-    print "D",$5,$2,$3,$4,path
-  }'
   echo END || exit 1
 done
