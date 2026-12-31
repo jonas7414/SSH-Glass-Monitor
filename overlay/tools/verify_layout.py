@@ -57,10 +57,10 @@ def click(x, y, *, popup=None):
 
 
 HOST = os.environ.get("OXIDETERM_VERSION", "2.6.0")
-LEGACY = HOST == "2.0.13"
+LEGACY = HOST.startswith("2.0.")
 # Enable button, active row power button and active row uninstall button.
 ENABLE, DISABLE, REMOVE = {
-    "2.0.13": ((897, 519), (897, 519), (937, 519)),
+    HOST: ((897, 519), (897, 519), (937, 519)),
     "2.6.0": ((892, 439), (892, 469), (928, 469)),
     "2.7.0-beta.4": ((879, 403), (879, 433), (915, 433)),
 }[HOST]
@@ -301,6 +301,7 @@ def launch(config, first=False):
         manager(hwnd)
         assert not plugin_processes(app) and not streams
         save_window("disabled", hwnd)
+        save_window("resumed", hwnd)
         click(*ENABLE)
         time.sleep(2)
         save_window("enabled", hwnd)
@@ -313,7 +314,10 @@ def launch(config, first=False):
         click(136, 145)
     click(427, 520)
     u.SetCursorPos(180, 610)
-    for _ in range(60):
+    for i in range(60):
+        if i == 22:
+            click(367, 46)
+            click(562, 46)
         h = u.FindWindowW("OxideGlassV1", "SSH Glass")
         if len(samples) >= 3 and h and u.IsWindowVisible(h):
             break
@@ -447,7 +451,10 @@ def verify_details(owner, card, destination, upper, lower):
         count = len(reports)
         point = (x + 28, y + dy)
         u.SetCursorPos(*point)
-        for _ in range(60):
+        for i in range(60):
+        if i == 22:
+            click(367, 46)
+            click(562, 46)
             tip = visible(caption)
             if tip:
                 left, t, r, b = rect(tip)

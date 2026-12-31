@@ -14,6 +14,12 @@ jobs:
         include:
           - version: '2.0.13'
             digest: 491ee3b4f42bbeb855d443df8d6d0dfdd66261ef79a54fe996c0549e24f82009
+          - version: '2.0.20'
+            digest: 67ac3b9c9af3d68321a0082ef1c718cb6d2b9db474eab8d9d1c2bc8673e955a2
+          - version: '2.0.31'
+            digest: 220cee95a43080577902bc446936f2aadc5a7cf6f8c932ded3d011e52d2f1f21
+          - version: '2.2.5'
+            digest: 1090d3dc03eac44f3e83bc1557320f490a692db5df411fb7cc2a84867bb78839
     env:
       VERSION: ${{ matrix.version }}
       OXIDETERM_VERSION: ${{ matrix.version }}
