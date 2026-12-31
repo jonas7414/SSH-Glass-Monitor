@@ -1,0 +1,86 @@
+name: Inspect Windows layout screenshots
+on:
+  push:
+    branches: [test/windows-layout-evidence]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - group: wide
+            first: screen1920
+            second: screen1600
+          - group: medium
+            first: screen1366
+            second: screen1280
+          - group: layout
+            first: default
+            second: resized
+    name: Verify ${{ matrix.group }} frames
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 52926694210
+          github-token: ${{ github.token }}
+          name: windows-layout
+          path: evidence
+      - name: Inspect first frame part 0
+        shell: python
+        env:
+          FRAME: ${{ matrix.first }}
+        run: |
+          import base64,os,hashlib,pathlib
+          name=os.environ['FRAME']
+          raw=pathlib.Path('evidence',name+'.webp').read_bytes()
+          assert raw[:4]==b'RIFF'
+          print(hashlib.sha256(raw).hexdigest())
+          data=base64.b64encode(raw).decode()
+          assert len(data) <= 3984*20
+          for i in range(3984*0,min(3984*(0+10),len(data)),3984):
+            print(f"::notice title=Screen-{name}-{i}::{data[i:i+3984]}")
+      - name: Inspect first frame part 10
+        shell: python
+        env:
+          FRAME: ${{ matrix.first }}
+        run: |
+          import base64,os,hashlib,pathlib
+          name=os.environ['FRAME']
+          raw=pathlib.Path('evidence',name+'.webp').read_bytes()
+          assert raw[:4]==b'RIFF'
+          print(hashlib.sha256(raw).hexdigest())
+          data=base64.b64encode(raw).decode()
+          assert len(data) <= 3984*20
+          for i in range(3984*10,min(3984*(10+10),len(data)),3984):
+            print(f"::notice title=Screen-{name}-{i}::{data[i:i+3984]}")
+      - name: Inspect second frame part 0
+        shell: python
+        env:
+          FRAME: ${{ matrix.second }}
+        run: |
+          import base64,os,hashlib,pathlib
+          name=os.environ['FRAME']
+          raw=pathlib.Path('evidence',name+'.webp').read_bytes()
+          assert raw[:4]==b'RIFF'
+          print(hashlib.sha256(raw).hexdigest())
+          data=base64.b64encode(raw).decode()
+          assert len(data) <= 3984*20
+          for i in range(3984*0,min(3984*(0+10),len(data)),3984):
+            print(f"::notice title=Screen-{name}-{i}::{data[i:i+3984]}")
+      - name: Inspect second frame part 10
+        shell: python
+        env:
+          FRAME: ${{ matrix.second }}
+        run: |
+          import base64,os,hashlib,pathlib
+          name=os.environ['FRAME']
+          raw=pathlib.Path('evidence',name+'.webp').read_bytes()
+          assert raw[:4]==b'RIFF'
+          print(hashlib.sha256(raw).hexdigest())
+          data=base64.b64encode(raw).decode()
+          assert len(data) <= 3984*20
+          for i in range(3984*10,min(3984*(10+10),len(data)),3984):
+            print(f"::notice title=Screen-{name}-{i}::{data[i:i+3984]}")
