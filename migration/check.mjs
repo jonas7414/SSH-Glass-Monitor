@@ -34,3 +34,46 @@ if (process.argv.includes('--fixture')) {
   assert.deepEqual(JSON.parse(converted).storage[newId], fixture.storage[oldId]);
   process.stdout.write(converted);
 }
+
+function modified(change) {
+  const data = structuredClone(config);
+  change(data);
+  return JSON.stringify(data);
+}
+for (const nested of [{storage:{}}, {preferences:{storage:{path:'/"\\'} }}]) {
+  const input = modified(c => { c.storage.unrelated = nested; });
+  const result = JSON.parse(migrate(input));
+  assert.deepEqual(result.storage.unrelated, nested);
+  assert.deepEqual(result.storage[newId], {glassProfiles:profile});
+}
+assert.deepEqual(JSON.parse(migrate(text.replace('"storage"', '"stor\\u0061ge"'))).storage[newId],
+                 {glassProfiles: profile});
+for (const bad of [
+  c => c.plugins = [],
+  c => c.settings = [],
+  c => c.settings = {other: []},
+  c => c.storage.unrelated = null,
+  c => c.plugins.other = {enabled:'no'},
+  c => c.plugins.other = {autoDisabled:0},
+  c => c.plugins.other = {errorCount:-1},
+  c => c.plugins.other = {errorCount:4294967296},
+  c => c.plugins.other = {errorWindowStartedAtMs:'0'},
+  c => c.plugins.other = {approvedCapabilities:[false]},
+  c => c.plugins.other = {lastError:42},
+  c => c.storage[oldId].glassProfiles.hosts.lab = null,
+  c => c.storage[oldId].glassProfiles.stopped = [],
+  c => c.storage[oldId].glassProfiles.placements = {},
+]) assert.throws(() => migrate(modified(bad)), /invalid/);
+const stamp = modified(c => c.plugins.other = {errorWindowStartedAtMs:123});
+assert.ok(migrate(stamp.replace('123','18446744073709551615')).includes('18446744073709551615'));
+assert.throws(() => migrate(stamp.replace('123','18446744073709551616')), /invalid/);
+assert.throws(() => migrate(text.replace('"version": 1', '"version": 1.0')), /invalid/);
+assert.throws(() => migrate(text.replace('"storage":', '"storage":{},"stor\\u0061ge":')), /invalid/);
+const oldConsent = modified(c => {
+  const prefs = c.storage[oldId].glassProfiles;
+  prefs.autoDirect = true;
+  prefs.hosts['主機'].allowDirect = true;
+});
+const fresh = JSON.parse(migrate(oldConsent));
+assert.deepEqual(fresh.storage[newId].glassProfiles, profile);
+assert.deepEqual(fresh.storage[oldId], JSON.parse(oldConsent).storage[oldId]);

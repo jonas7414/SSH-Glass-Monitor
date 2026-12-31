@@ -19,8 +19,8 @@ html[lang=en] [lang=zh-TW],html[lang=zh-TW] [lang=en]{display:none}
 <h1 lang="en">Copy settings to the new plugin ID</h1>
 <h1 lang="zh-TW">將設定複製到新外掛 ID</h1>
 <code>io.github.oxide-hud → io.github.ssh-glass-monitor</code>
-<p lang="en">This offline tool adds only the saved SSH Glass profiles, stopped hosts and layouts to a copy of your file. Other plugins and permissions stay unchanged. Keep both files private.</p>
-<p lang="zh-TW">工具只在本機處理，將舊版 SSH Glass 偏好、停止監控清單與卡片位置複製到設定檔副本。其他外掛和權限不變。兩份檔案都含私人資料，請勿分享。</p>
+<p lang="en">This offline tool adds only the saved SSH Glass profiles, stopped hosts and layouts to a copy of your file. Other plugins and permissions stay unchanged. Keep both files private. Confirm direct SSH access in the new plugin.</p>
+<p lang="zh-TW">工具只在本機處理，將舊版 SSH Glass 偏好、停止監控清單與卡片位置複製到設定檔副本。其他外掛和權限不變。兩份檔案都含私人資料，請勿分享。請在新版外掛內另行確認直連權限。</p>
 <ol>
 <li lang="en">Disable the old plugin before enabling the new one. Exit OxideTerm including the tray. Back up the original file in a private folder.</li>
 <li lang="zh-TW">請在啟用新版前先停用舊版，完全退出 OxideTerm（包含系統匣）。將原檔備份到私人資料夾。</li>
@@ -37,24 +37,111 @@ html[lang=en] [lang=zh-TW],html[lang=zh-TW] [lang=en]{display:none}
 </ol>
 </main>
 <script id="converter">
+// JSON.parse validates the grammar first. Walk the original tokens so the
+// insertion respects nesting, escaped keys, duplicate keys and exact integers.
+// Preserve every existing byte, including other plugins' 64-bit numbers.
+function inspect(text) {
+  const data = JSON.parse(text);
+  const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const require = ok => { if (!ok) throw Error('invalid'); };
+  const map = v => object(v) && Object.values(v).every(object);
+  require(data?.version === 1 && map(data.storage));
+  if ('settings' in data) require(map(data.settings));
+  if ('plugins' in data) {
+    require(map(data.plugins));
+    for (const entry of Object.values(data.plugins)) {
+      for (const key of ['enabled', 'autoDisabled'])
+        if (key in entry) require(typeof entry[key] === 'boolean');
+      for (const key of ['lastError', 'installPath', 'runtimeKind', 'lastLoadedVersion',
+                         'approvedForVersion', 'approvedRuntimeKind'])
+        if (entry[key] != null) require(typeof entry[key] === 'string');
+      if ('approvedCapabilities' in entry)
+        require(Array.isArray(entry.approvedCapabilities) &&
+                entry.approvedCapabilities.every(v => typeof v === 'string'));
+      if ('errorCount' in entry) require(Number.isInteger(entry.errorCount));
+      if (entry.errorWindowStartedAtMs != null) require(Number.isInteger(entry.errorWindowStartedAtMs));
+    }
+  }
+  let i = 0, storageStart;
+  function space() { while (i < text.length && /\s/.test(text[i])) i++; }
+  function string() {
+    const start = i++;
+    while (text[i] !== '"') {
+      if (text[i] === '\\') i++;
+      i++;
+    }
+    i++;
+    const value = JSON.parse(text.slice(start, i));
+    require(!/[\uD800-\uDFFF]/u.test(value));
+    return value;
+  }
+  function walk(value, depth, kind = '') {
+    space();
+    if (text[i] === '{' || text[i] === '[') {
+      require(depth < 127);
+      const array = text[i++] === '[';
+      if (kind === 'storage') storageStart = i;
+      const seen = new Set();
+      space();
+      let index = 0;
+      while (text[i] !== '}' && text[i] !== ']') {
+        let key;
+        if (array) key = index++;
+        else {
+          key = string();
+          require(!seen.has(key));
+          seen.add(key);
+          space();
+          i++; // colon
+        }
+        let child = '';
+        if (depth === 0 && ['storage','plugins','version'].includes(key)) child = key;
+        if (kind === 'plugins') child = 'entry';
+        if (kind === 'entry' && ['errorCount','errorWindowStartedAtMs'].includes(key)) child = key;
+        walk(value[key], depth + 1, child);
+        space();
+        if (text[i] === ',') { i++; space(); }
+      }
+      i++;
+    } else if (text[i] === '"') string();
+    else {
+      const start = i;
+      while (i < text.length && !/[\s,}\]]/.test(text[i])) i++;
+      if (typeof value === 'number') {
+        require(Number.isFinite(value));
+        if (kind) {
+          const token = text.slice(start, i);
+          require(token.length <= 20 && /^\d+$/.test(token));
+          require(BigInt(token) <= (kind === 'errorWindowStartedAtMs' ? 18446744073709551615n : 4294967295n));
+        }
+      }
+    }
+  }
+  walk(data, 0);
+  require(storageStart !== undefined);
+  return { data, storageStart };
+}
+
 function migrate(text) {
   const prev = 'io.github.oxide-hud', next = 'io.github.ssh-glass-monitor';
-  const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
-  const data = JSON.parse(text);
-  if (data?.version !== 1 || !object(data.storage)) throw Error('invalid');
+  const { data, storageStart: pos } = inspect(text);
   if (Object.hasOwn(data.storage, next)) throw Error('exists');
   if (data.plugins?.[prev] && data.plugins[prev].enabled !== false) throw Error('enabled');
   const profiles = data.storage[prev]?.glassProfiles;
   if (!profiles) throw Error('missing');
-  if (!object(profiles.hosts) || ('stopped' in profiles && !object(profiles.stopped))) throw Error('invalid');
+  const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+  if (!object(profiles.hosts) || !Object.values(profiles.hosts).every(object) ||
+      ('stopped' in profiles && (!object(profiles.stopped) ||
+       !Object.values(profiles.stopped).every(v => typeof v === 'boolean'))) ||
+      ('placements' in profiles && !Array.isArray(profiles.placements))) throw Error('invalid');
 
-  // Insert one bucket without re-serializing unrelated data, including 64-bit numbers.
-  const matches = [...text.matchAll(/"storage"\s*:\s*\{/g)];
-  if (matches.length !== 1) throw Error('invalid');
-  const pos = matches[0].index + matches[0][0].length;
-  const bucket = JSON.stringify({glassProfiles: profiles});
+  // Old settings never constitute authorization for a separate direct login.
+  const preferences = JSON.parse(JSON.stringify(profiles));
+  delete preferences.autoDirect;
+  for (const host of Object.values(preferences.hosts)) delete host.allowDirect;
+  const bucket = JSON.stringify({glassProfiles: preferences});
   const copy = text.slice(0, pos) + '"' + next + '":' + bucket + ',' + text.slice(pos);
-  const check = JSON.parse(copy);
+  const { data: check } = inspect(copy);
   if (JSON.stringify(check.storage[next]) !== bucket) throw Error('invalid');
   delete check.storage[next];
   if (JSON.stringify(check) !== JSON.stringify(data)) throw Error('invalid');

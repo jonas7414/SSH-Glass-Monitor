@@ -1,2 +1,3 @@
 overlay/src/sample.sh text eol=lf
 overlay/THIRD_PARTY_NOTICES.txt text eol=lf
+migration/SSH-Glass-Migrate.html text eol=lf
