@@ -1,7 +1,5 @@
 name: Windows layout on installed OxideTerm 2.6.0
 on:
-  push:
-    branches: [test/windows-layout]
   workflow_dispatch:
 
 permissions:

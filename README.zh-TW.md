@@ -4,7 +4,7 @@
 
 用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、取樣間隔、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-[下載 Windows x64 v0.2.20](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.20/SSH-Glass-0.2.20-Windows-x64.zip) · [校驗碼](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.20) · [詳細說明與測試](overlay/README.zh-TW.md)
+[下載 Windows x64 v0.2.21](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.21/SSH-Glass-0.2.21-Windows-x64.zip) · [校驗碼](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.21) · [詳細說明與測試](overlay/README.zh-TW.md)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="overlay/evidence/ssh-glass-capacity-dark.png">
@@ -40,7 +40,7 @@ _SSH Glass Monitor 0.2.8 的 Windows 版示範。主機 atlas 和監控數值均
 
 **沒有出現卡片時**　確認 Windows OpenSSH 可直接登入，且已核對主機指紋。開啟 **SSH Glass → Settings**，選擇對應主機查看狀態。若首次自動登入失敗，請排除問題後按 **Retry**，再切回 SSH 終端。重試會沿用目前的監控設定，不會儲存編輯中的內容。
 
-**beta.2 匯入限制** — 原版 Linux 測試兩次都能預覽 ZIP，但按 Install 後會停在安裝中，請使用上面的解壓方式。新版不讀取 0.1.0 的 hud.json。
+**ZIP 匯入限制**　原版 [Windows 2.6.0](https://github.com/jonas7414/SSH-Glass-Monitor/actions/runs/52924536498) 與 Linux 2.7.0-beta.2 能預覽 ZIP，但按 Install 後會停在安裝中，請使用上面的解壓方式。新版不讀取 0.1.0 的 hud.json。
 
 ## 設定頁
 
@@ -97,7 +97,7 @@ _SSH Glass Monitor 0.2.8 的 Windows 版示範。主機 atlas 和監控數值均
 _0.2.16 在 Wine 下連線到本機 SSH 測試主機，使用範例登入紀錄。下方磁碟操作示範沿用 0.2.8 的模擬數據。_
 
 - **切換磁碟**　有多個掛載點時，點 **Disk** 左側的箭頭，再選取路徑。勾號代表目前的選擇。插件會記住每台主機的選擇，無須重新登入 SSH。
-- **查看容量**　將滑鼠移到浮窗或選單的用量條上約 0.2 秒，即可查看完整掛載路徑、已用空間（Used）、可用空間（Available）與總容量（Total）。長路徑會自動換行。提示不攔截點擊，移開滑鼠就會收起。
+- **查看容量**　將滑鼠停在 **Disk** 列的文字、掛載路徑、用量條或百分比上約 0.2 秒，即可查看完整掛載路徑、已用空間（Used）、可用空間（Available）與總容量（Total）。長路徑會自動換行。上下分割時，即使正在下方窗格輸入，也可以直接移到上方卡片查看。提示不攔截點擊，移開滑鼠就會收起。
 - **判讀顏色**　使用率低於 70% 時顯示主題的正常色，70–89% 使用警告色，90% 起使用錯誤色。缺少讀數時顯示空條與「—」。
 
 | 功能 | 深色 | 淺色 |
@@ -142,11 +142,21 @@ _第二張圖已累積約 8 分鐘的資料。剛開始監控時，曲線會從�
 
 切到其他分頁時，浮窗會隱藏，已開始監控的 SSH 工作階段會繼續取樣。切回原分頁時，浮窗會自動恢復。斷線或按 **Stop** 就會停止監控。只有對應的終端分頁在畫面上時，插件才會發起或重試連線。
 
-## 移動浮窗
+## 移動與縮放卡片
 
-浮窗預設在右上角分頁列下方。**按住六點把手拖曳**即可移動，**右鍵點把手**可回到右上角。選單收起時，只有把手和磁碟箭頭會接收點擊，其餘區域均可穿透。各視窗獨立記住位置，關閉視窗或重新啟動插件後恢復預設位置。
+卡片預設在終端右上角，會為右側工具列和分頁列保留空間，並隨視窗大小和 Windows 顯示比例調整。視窗過小時會暫時縮小或隱藏卡片，放大視窗後會恢復原本的偏好。
 
-![左側浮窗已拖動，右側仍在右上角](overlay/evidence/dragged.png)
+- **移動**　按住右上角六點把手拖曳。
+- **縮放**　拖曳左下角的斜線，向左或向下放大，向右或向上縮小。卡片會等比例縮放，寬度可調整為 212 到 508 個邏輯像素。
+- **重設**　右鍵點六點把手，恢復該伺服器的預設位置和大小。
+
+放開滑鼠後會自動儲存，最多保留最近調整的 100 台伺服器。外掛以 SSH 主機與連接埠辨識伺服器，同一端點的不同帳號和連線名稱共用記憶。已開啟的視窗仍可各自調整，新開的卡片會套用最近一次儲存的配置。拖曳範例預覽不會更改伺服器的配置。
+
+數值和曲線仍可穿透點擊，只有兩個把手與磁碟選單會接收操作。
+
+[查看 Windows 實測截圖](overlay/evidence/layout-260/README.md) · [上下分割與磁碟容量明細](overlay/evidence/layout-260/split.webp) · [重啟後保留大小和位置](overlay/evidence/layout-260/restored.webp)
+
+![卡片避開了右側工具列](overlay/evidence/layout-260/default.webp)
 
 ## 自動選擇 SSH 連線方式
 
@@ -158,7 +168,7 @@ _第二張圖已累積約 8 分鐘的資料。剛開始監控時，曲線會從�
 
 **自動切換**　若只有雜湊主機名稱、找不到本機金鑰、私鑰已加密或演算法不相容，該連線會自動改用 Windows OpenSSH。仍須通過主機驗證，並能以非互動方式登入，例如使用已解鎖的 SSH Agent。切換不會寫入主機設定，調整磁碟或取樣間隔也不會重連。重新連線或按 **Retry** 會重新判斷。主機金鑰不符、登入遭拒或連線逾時，會停止該次嘗試。
 
-**選用的 Windows 量測工具**　等卡片穩定後，執行 [Measure-SshGlass.ps1](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.20/overlay/tools/Measure-SshGlass.ps1)。預設量測 20 秒，僅計入 `oxide-hud.exe` 和它直接啟動的 `ssh.exe`。可用 `-HudId` 指定外掛 PID。`CorePct` 以單一邏輯核心為基準，`SystemPct` 以整台電腦為基準。`PrivateMiB` 為平均常駐私有記憶體，`WorkingSetMiB` 會重複計入共用頁面。使用外掛不需要執行此工具。
+**選用的 Windows 量測工具**　等卡片穩定後，執行 [Measure-SshGlass.ps1](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.21/overlay/tools/Measure-SshGlass.ps1)。預設量測 20 秒，僅計入 `oxide-hud.exe` 和它直接啟動的 `ssh.exe`。可用 `-HudId` 指定外掛 PID。`CorePct` 以單一邏輯核心為基準，`SystemPct` 以整台電腦為基準。`PrivateMiB` 為平均常駐私有記憶體，`WorkingSetMiB` 會重複計入共用頁面。使用外掛不需要執行此工具。
 
 ## 自動選擇 SSH 金鑰
 

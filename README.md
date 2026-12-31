@@ -4,7 +4,7 @@
 
 Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, poll interval, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.20 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.20/SSH-Glass-0.2.20-Windows-x64.zip) · [Checksums](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.20) · [Details and testing](overlay/README.md)
+[Download v0.2.21 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.21/SSH-Glass-0.2.21-Windows-x64.zip) · [Checksums](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.21) · [Details and testing](overlay/README.md)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="overlay/evidence/ssh-glass-capacity-dark.png">
@@ -40,7 +40,7 @@ On **2.0.10–2.2.4**, connection and tab changes trigger updates to the host li
 
 **If the card is missing**, verify non-interactive Windows OpenSSH access and the server fingerprint. Open **SSH Glass → Settings** and select the host. After a failed first automatic login, fix OpenSSH access, click **Retry** and return to the SSH tab. Retry uses the current monitoring settings and leaves your edits unsaved.
 
-**Beta.2 import issue** — Import Package recognized the ZIP preview but stalled on Install in both Linux tests. Use the directory method above. The plugin ignores hud.json from 0.1.0.
+**ZIP import issue** — Import Package stalled after preview on [Windows 2.6.0](https://github.com/jonas7414/SSH-Glass-Monitor/actions/runs/52924536498) and Linux 2.7.0-beta.2. Use the directory method above. The plugin ignores hud.json from 0.1.0.
 
 ## Settings
 
@@ -97,7 +97,7 @@ The overlay and disk menu share the same opacity and follow the OxideTerm theme.
 _0.2.16 under Wine with a local SSH test host and sample login records. The disk examples below use simulated readings from 0.2.8._
 
 - **Switch disks** by clicking the arrow before **Disk** and choosing a mount point. The arrow appears when multiple mounts are available. A check mark shows the current selection. The plugin saves your choice per host without reconnecting to SSH.
-- **Check capacity** by hovering over a usage bar on the overlay or in the menu for about 0.2 seconds. The tooltip shows the full mount path, **Used**, **Available** and **Total**. Long paths wrap. The tooltip passes clicks through and disappears when you move away.
+- **Check capacity** by hovering over the disk label, mount path, bar or percentage for about 0.2 seconds. This also works in the disk menu. In a split terminal, you can hover over the card in the upper pane while typing in the lower one. The tooltip shows the full mount path, **Used**, **Available** and **Total**. Long paths wrap. The tooltip passes clicks through and disappears when you move away.
 - The **usage bar** shows the theme’s success color below 70%, warning color at 70–89% and error color at 90% or above. Missing readings show an empty track and a dash.
 
 | Feature | Dark | Light |
@@ -142,11 +142,21 @@ Each active connection keeps up to 20 minutes of readings in memory. Changing th
 
 Switching tabs hides the overlay while existing monitors keep sampling active SSH sessions. The overlay returns automatically when you switch back. Disconnecting or clicking **Stop** ends monitoring. New logins and retries only start when the matching tab is visible.
 
-## Move the overlay
+## Move and resize the overlay
 
-The overlay starts at the top right below the tabs. **Drag the six-dot handle** to reposition it. **Right-click the handle** to reset. With the menu closed, only the handle and the disk arrow intercept clicks. Clicks on the charts and values pass through to the terminal. Each window keeps its own position while the plugin runs. Closing the window or restarting the plugin resets it.
+The default position leaves room for the right toolbar and the tabs. The card follows the window and accounts for Windows display scaling. If the window gets too small, the card shrinks to fit or hides until space is available. This does not overwrite your preferred size.
 
-![One overlay moved while the other remained at the top right](overlay/evidence/dragged.png)
+- **Move** by dragging the six dots in the top right.
+- **Resize** by dragging the lower-left corner left or down to enlarge, right or up to shrink. The card keeps its proportions. Width ranges from 212 to 508 logical pixels.
+- **Reset** by right-clicking the six dots. This restores the default position and size for that server.
+
+Releasing the mouse saves the layout automatically in plugin storage. The last 100 customized servers are identified by SSH host and port. Different accounts and profile names on the same endpoint share the saved layout. Open windows can still be moved independently. A newly opened card starts with the most recently saved layout. Moving a sample preview leaves the server layout unchanged.
+
+Clicks pass through the readings and charts. The two handles and the disk selector accept input.
+
+[Windows screenshots](overlay/evidence/layout-260/README.md) · [Disk details with split terminals](overlay/evidence/layout-260/split.webp) · [Size and position after restart](overlay/evidence/layout-260/restored.webp)
+
+![The default card leaves space for the right toolbar](overlay/evidence/layout-260/default.webp)
 
 ## Automatic SSH selection
 
@@ -158,7 +168,7 @@ New connections and saved profiles without an explicit preference use **Prefer b
 
 **Automatic fallback**. If the host is recorded only by a hashed name, the local key is absent or encrypted, or the SSH algorithms are incompatible, Windows OpenSSH takes over for that connection. It still requires a trusted host and non-interactive access, such as an unlocked agent. The choice is temporary. Changing the disk or poll interval keeps the connection. Reconnecting or clicking **Retry** checks compatibility again. A host key mismatch, authentication rejection or network timeout ends the attempt without switching clients.
 
-**To measure Windows resource usage**, wait until the cards are stable and run [Measure-SshGlass.ps1](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.20/overlay/tools/Measure-SshGlass.ps1). It samples `oxide-hud.exe` and its direct `ssh.exe` children for 20 seconds. Use `-HudId` to select one plugin PID. `CorePct` is relative to one logical processor and `SystemPct` to the whole machine. `PrivateMiB` measures the average private working set. `WorkingSetMiB` includes shared pages and can count them multiple times. Plugin use requires no script.
+**To measure Windows resource usage**, wait until the cards are stable and run [Measure-SshGlass.ps1](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.21/overlay/tools/Measure-SshGlass.ps1). It samples `oxide-hud.exe` and its direct `ssh.exe` children for 20 seconds. Use `-HudId` to select one plugin PID. `CorePct` is relative to one logical processor and `SystemPct` to the whole machine. `PrivateMiB` measures the average private working set. `WorkingSetMiB` includes shared pages and can count them multiple times. Plugin use requires no script.
 
 ## Automatic SSH keys
 

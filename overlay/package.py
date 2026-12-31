@@ -16,6 +16,9 @@ for kind in ['Windows-x64','source']:
         z.write(license_file,'LICENSE')
         for f in sorted(Path('evidence').glob('*.png')):
             z.write(f)
+        for f in sorted(Path('evidence/layout-260').glob('*')):
+            if f.suffix in {'.webp', '.md'}:
+                z.write(f)
         if kind=='source':
             for f in ['Cargo.toml','Cargo.lock','package.py',*Path('src').glob('*'),*Path('examples').glob('*.rs'),Path('tools/Measure-SshGlass.ps1'),Path('tools/benchmark_windows.py')]:
                 z.write(f)

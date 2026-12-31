@@ -4,7 +4,7 @@
 
 Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, poll interval, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.20 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.20/SSH-Glass-0.2.20-Windows-x64.zip)
+[Download v0.2.21 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.21/SSH-Glass-0.2.21-Windows-x64.zip)
 
 ## OxideTerm compatibility
 
@@ -31,7 +31,7 @@ On **2.0.10–2.2.4**, connection and tab changes trigger updates to the host li
 
 **If the card is missing**, verify non-interactive Windows OpenSSH access and the server fingerprint. Open **SSH Glass → Settings** and select the host. After a failed first automatic login, fix OpenSSH access, click **Retry** and return to the SSH tab. Retry uses the current monitoring settings and leaves your edits unsaved.
 
-**Beta.2 import issue** — Import Package recognized the ZIP preview but stalled on Install in both Linux tests. Use the directory method above. The plugin ignores hud.json from 0.1.0.
+**ZIP import issue** — Import Package stalled after preview on [Windows 2.6.0](https://github.com/jonas7414/SSH-Glass-Monitor/actions/runs/52924536498) and Linux 2.7.0-beta.2. Use the directory method above. The plugin ignores hud.json from 0.1.0.
 
 ## Settings
 
@@ -88,7 +88,7 @@ The overlay and disk menu share the same opacity and follow the OxideTerm theme.
 _0.2.16 under Wine with a local SSH test host and sample login records. The disk examples below use simulated readings from 0.2.8._
 
 - **Switch disks** by clicking the arrow before **Disk** and choosing a mount point. The arrow appears when multiple mounts are available. A check mark shows the current selection. The plugin saves your choice per host without reconnecting to SSH.
-- **Check capacity** by hovering over a usage bar on the overlay or in the menu for about 0.2 seconds. The tooltip shows the full mount path, **Used**, **Available** and **Total**. Long paths wrap. The tooltip passes clicks through and disappears when you move away.
+- **Check capacity** by hovering over the disk label, mount path, bar or percentage for about 0.2 seconds. This also works in the disk menu. In a split terminal, you can hover over the card in the upper pane while typing in the lower one. The tooltip shows the full mount path, **Used**, **Available** and **Total**. Long paths wrap. The tooltip passes clicks through and disappears when you move away.
 - The **usage bar** shows the theme’s success color below 70%, warning color at 70–89% and error color at 90% or above. Missing readings show an empty track and a dash.
 
 Watch the 12-second demo in [dark mode](https://github.com/jonas7414/SSH-Glass-Monitor/blob/main/overlay/evidence/ssh-glass-demo-dark.gif) or [light mode](https://github.com/jonas7414/SSH-Glass-Monitor/blob/main/overlay/evidence/ssh-glass-demo-light.gif).
@@ -135,11 +135,21 @@ Each active connection keeps up to 20 minutes of readings in memory. Changing th
 
 Switching tabs hides the overlay while existing monitors keep sampling active SSH sessions. The overlay returns automatically when you switch back. Disconnecting or clicking **Stop** ends monitoring. New logins and retries only start when the matching tab is visible.
 
-## Move the overlay
+## Move and resize the overlay
 
-The overlay starts at the top right below the tabs. **Drag the six-dot handle** to reposition it. **Right-click the handle** to reset. With the menu closed, only the handle and the disk arrow intercept clicks. Clicks on the charts and values pass through to the terminal. Each window keeps its own position while the plugin runs. Closing the window or restarting the plugin resets it.
+The default position leaves room for the right toolbar and the tabs. The card follows the window and accounts for Windows display scaling. If the window gets too small, the card shrinks to fit or hides until space is available. This does not overwrite your preferred size.
 
-![One overlay moved while the other remained at the top right](evidence/dragged.png)
+- **Move** by dragging the six dots in the top right.
+- **Resize** by dragging the lower-left corner left or down to enlarge, right or up to shrink. The card keeps its proportions. Width ranges from 212 to 508 logical pixels.
+- **Reset** by right-clicking the six dots. This restores the default position and size for that server.
+
+Releasing the mouse saves the layout automatically in plugin storage. The last 100 customized servers are identified by SSH host and port. Different accounts and profile names on the same endpoint share the saved layout. Open windows can still be moved independently. A newly opened card starts with the most recently saved layout. Moving a sample preview leaves the server layout unchanged.
+
+Clicks pass through the readings and charts. The two handles and the disk selector accept input.
+
+[Windows screenshots](evidence/layout-260/README.md) · [Disk details with split terminals](evidence/layout-260/split.webp) · [Size and position after restart](evidence/layout-260/restored.webp)
+
+![The default card leaves space for the right toolbar](evidence/layout-260/default.webp)
 
 ## Automatic SSH selection
 
@@ -151,7 +161,7 @@ New connections and saved profiles without an explicit preference use **Prefer b
 
 **Automatic fallback**. If the host is recorded only by a hashed name, the local key is absent or encrypted, or the SSH algorithms are incompatible, Windows OpenSSH takes over for that connection. It still requires a trusted host and non-interactive access, such as an unlocked agent. The choice is temporary. Changing the disk or poll interval keeps the connection. Reconnecting or clicking **Retry** checks compatibility again. A host key mismatch, authentication rejection or network timeout ends the attempt without switching clients.
 
-**To measure Windows resource usage**, wait until the cards are stable and run [Measure-SshGlass.ps1](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.20/overlay/tools/Measure-SshGlass.ps1). It samples `oxide-hud.exe` and its direct `ssh.exe` children for 20 seconds. Use `-HudId` to select one plugin PID. `CorePct` is relative to one logical processor and `SystemPct` to the whole machine. `PrivateMiB` measures the average private working set. `WorkingSetMiB` includes shared pages and can count them multiple times. Plugin use requires no script.
+**To measure Windows resource usage**, wait until the cards are stable and run [Measure-SshGlass.ps1](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.21/overlay/tools/Measure-SshGlass.ps1). It samples `oxide-hud.exe` and its direct `ssh.exe` children for 20 seconds. Use `-HudId` to select one plugin PID. `CorePct` is relative to one logical processor and `SystemPct` to the whole machine. `PrivateMiB` measures the average private working set. `WorkingSetMiB` includes shared pages and can count them multiple times. Plugin use requires no script.
 
 ## Automatic SSH keys
 
@@ -169,7 +179,7 @@ We opened, detached and docked two terminals on stock Linux beta.2. A test bridg
 
 - The plugin starts a separate monitoring connection for each eligible visible SSH node. A fixed script reads `/proc` and `df` at the configured interval. The extra login may appear in server logs. The plugin does not read stored OxideTerm passwords or type into the terminal. Only the identity mapping described above is used. ProxyJump, interactive passwords and interactive MFA are unsupported.
 - OxideTerm does not expose a direct mapping from tabs to native window handles. The plugin matches the parent process, window title, node label and configured endpoint. It counts visible panes across windows against the terminal IDs on that node. Conflicting profile names, too few terminal IDs, privacy masking or renamed tabs can hide the overlay. Avoid naming unrelated tabs after SSH profiles.
-- The overlay measures 282 × 150 pixels by default and grows to 282 × 230 with all four detail rows. It keeps separate histories by SSH node and connection ID. Stale readings disappear. Disk usage covers the root filesystem and mounts backed by devices under `/dev`. Network rates sum all interfaces except `lo`, so virtual interfaces can double-count traffic.
+- The overlay measures 282 × 150 logical pixels by default and grows to 282 × 230 with all four detail rows. It keeps separate histories by SSH node and connection ID. Stale readings disappear. Disk usage covers the root filesystem and mounts backed by devices under `/dev`. Network rates sum all interfaces except `lo`, so virtual interfaces can double-count traffic.
 - The beta.2 `hostTools.runExtension` API timed out twice in Linux tests. The plugin does not request `host_tools.custom.execute`. Review native plugins carefully because they run with your local user permissions.
 
 ## Earlier 0.1.0 tests
@@ -177,7 +187,7 @@ We opened, detached and docked two terminals on stock Linux beta.2. A test bridg
 - [Detached tabs](evidence/detached-live.png) on official Linux beta.2 used the Rust sampler with an X11 test renderer and two local SSH endpoints. Both sessions kept updating independently.
 - [Win32 test windows](evidence/two.png) under Wine 10 used Windows OpenSSH and session metadata captured from Linux beta.2. Both connections reached the same Linux test machine. The test service added synthetic `/data` and `/backup pool` rows for [disk selection](evidence/disk.png).
 - [Movement and resizing](evidence/moved.png) preserved the bottom-right offsets. Clicks reached the underlying windows. Duplicate titles hid both overlays and minimizing one window hid its overlay.
-- The Windows build of OxideTerm could not initialize GPUI fonts under Wine. Native Windows integration, high DPI and multiple monitors still need testing.
+- The Windows build of OxideTerm could not initialize GPUI fonts under Wine. This early test did not cover native Windows integration.
 
 ## Build
 

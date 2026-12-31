@@ -1,19 +1,25 @@
-**SSH Glass Monitor 0.2.20** for Windows x64 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.20/README.zh-TW.md)
+**SSH Glass Monitor 0.2.21** for Windows x64 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.21/README.zh-TW.md)
 
-## Stable and older versions of OxideTerm
+## Position and size per server
 
-Use the same Windows ZIP on stable OxideTerm 2.6.0, earlier releases down to 2.0.10 and the 2.7 betas. No changes to OxideTerm are required.
+The default overlay sits below the tabs and clear of the right toolbar. Resizing the terminal or changing Windows display scaling keeps the card inside the available space.
 
-- The settings page adapts to the available controls. Versions before 2.2.1 use one column. Versions before 2.3.3 use simpler labels.
-- On 2.0.10 through 2.2.4, the monitor listens for connection and tab changes. You can start an SSH session without opening settings. After saving settings, switch back to the terminal to confirm the change.
-- The same built-in SSH preference, automatic Windows OpenSSH fallback, per-host settings and 30 FPS chart target apply across versions.
+- Drag the six dots to move the card.
+- Drag the lower-left corner left or down to enlarge it, right or up to shrink it. The card keeps its proportions.
+- Right-click the dots to reset the current server to the default position and size.
 
-OxideTerm 2.0.9 and earlier lack required permissions and form controls. The manifest excludes 2.8 and later until their plugin interfaces have been checked.
+Release the mouse to save. The plugin remembers the last 100 customized SSH endpoints by host and port. Accounts using the same endpoint share this preference. Open windows can still be adjusted independently. Moving or resizing the overlay keeps the current SSH connection and chart history.
 
-## Verification
+## Disk details in split terminals
 
-Stock OxideTerm 2.0.10, 2.3.2 and 2.6.0 on Linux loaded the settings page and started monitoring a local SSH server. A test bridge forwarded protocol messages to the Windows plugin under Wine and reproduced the terminal window title. The 2.0.10 test also verified reconnection and saving the uptime option. These checks cover the plugin protocol and sampling. The Windows benchmark uses simulated host messages and real loopback SSH connections.
+Keep typing in the lower pane while hovering over the disk label, mount, usage bar or percentage in the upper pane. The tooltip shows the full path, used space, available space and total capacity. Clicks pass through to the terminal. The card also clears the split pane header.
 
-## Upgrade
+[Windows screenshots](https://github.com/jonas7414/SSH-Glass-Monitor/tree/v0.2.21/overlay/evidence/layout-260) · [GitHub Actions verification](https://github.com/jonas7414/SSH-Glass-Monitor/actions/runs/52928606556)
 
-Disable the plugin, extract the Windows ZIP into the existing `io.github.oxide-hud` folder under **Plugin Manager → Installed → Open Directory**, refresh and enable it. Saved settings carry over. Use the folder method if ZIP import stalls on 2.7.0-beta.2.
+The official Windows x64 installer for OxideTerm 2.6.0 was tested on five display resolutions from 1024 × 768 to 1920 × 1080 at 100% scaling. Two local SSH endpoints supplied live Windows counters.
+
+## Install or upgrade
+
+Disable the previous plugin. Open **Plugin Manager → Installed → Open Directory** and extract the Windows ZIP into `io.github.oxide-hud` with `plugin.json` directly inside this folder. Refresh and enable SSH Glass Monitor. Existing settings carry over.
+
+The [stock 2.6.0 ZIP importer](https://github.com/jonas7414/SSH-Glass-Monitor/actions/runs/52924536498) can stall after preview. The folder method requires no changes to OxideTerm.
