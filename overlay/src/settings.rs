@@ -898,6 +898,43 @@ mod tests {
     }
 
     #[test]
+    fn geometry_writes_preserve_profiles_and_queue_behind_pending_saves() {
+        let shared = Shared::default();
+        let mut ui = Settings::default();
+        let cfg = json!({"hosts":{},"stopped":{"other":true},"opacity":65});
+        ui.response("load-glass", &json!({"status":"ok", "value":cfg}))
+            .unwrap();
+        let mut book = placement::Book::default();
+        let area = placement::Area::new((0, 0, 1024, 720), 96, 150);
+        let default = placement::Preference::default();
+        let resized = area.drag(default, area.fit(default).unwrap(), -80, 41, true);
+        book.remember("[example]:22", resized);
+        shared.lock().unwrap().placements = Some(book);
+        ui.sync_controls(&shared).unwrap();
+        let first = ui.pending.clone().unwrap();
+        assert_eq!(first["hosts"], cfg["hosts"]);
+        assert_eq!(first["stopped"], cfg["stopped"]);
+        assert_eq!(first["opacity"], cfg["opacity"]);
+        assert_eq!(
+            placement::Book::load(&first["placements"]).get("[example]:22"),
+            resized
+        );
+        shared
+            .lock()
+            .unwrap()
+            .placements
+            .as_mut()
+            .unwrap()
+            .remember("[example]:22", default);
+        ui.sync_controls(&shared).unwrap();
+        assert_eq!(ui.pending.as_ref(), Some(&first));
+        ui.response("verify-0", &json!({"status":"ok","value":first}))
+            .unwrap();
+        ui.sync_controls(&shared).unwrap();
+        assert_eq!(ui.pending.as_ref().unwrap()["placements"], json!([]));
+    }
+
+    #[test]
     fn settings_use_only_controls_supported_by_the_host() {
         let mut s = Settings::default();
         let endpoint = json!({"host":"localhost","port":22,"username":"dev","mount":"/data"});

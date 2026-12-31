@@ -282,9 +282,6 @@ fn emit(id: Option<&str>, payload: Value) -> io::Result<()> {
     )?;
     w.flush()
 }
-// Before 2.2.5 a process plugin can only make host calls while answering a
-// host request. Negotiate before acknowledging activation so these hosts see
-// the subscriptions and initial snapshot request, even with settings closed.
 enum Input {
     Message(Value),
     Closed,
@@ -292,23 +289,27 @@ enum Input {
     PlacementChanged,
 }
 
+// Before 2.2.5 a process plugin can only make host calls while answering a
+// host request. Negotiate before acknowledging activation so these hosts see
+// the subscriptions and initial snapshot request, even with settings closed.
 fn start_session_feed(
     ui: &mut settings::Settings,
     rx: &mpsc::Receiver<Input>,
-    deferred: &mut Option<Value>,
+    deferred: &mut Option<Input>,
 ) -> io::Result<Option<Value>> {
     let id = "glass-host-version";
     settings::request(id, "app", "getVersion", json!({}))?;
-    if let Ok(Input::Message(reply)) = rx.recv_timeout(Duration::from_millis(750)) {
-        if reply["protocolVersion"] == 1
+    if let Ok(input) = rx.recv_timeout(Duration::from_millis(750)) {
+        if let Input::Message(reply) = &input
+            && reply["protocolVersion"] == 1
             && reply["requestId"] == id
             && reply["payload"]["requestId"] == id
             && reply["payload"].get("result").is_some()
         {
             ui.response(id, &reply["payload"]["result"])?;
         } else {
-            // Another host request may race version discovery during startup.
-            *deferred = Some(reply);
+            // Keep any request or EOF which raced version discovery.
+            *deferred = Some(input);
         }
     }
     ui.start()?;
@@ -390,10 +391,7 @@ fn run() -> io::Result<()> {
         } else {
             Duration::from_secs(60)
         };
-        let v = match deferred
-            .take()
-            .map_or_else(|| rx.recv_timeout(timeout), |v| Ok(Input::Message(v)))
-        {
+        let v = match deferred.take().map_or_else(|| rx.recv_timeout(timeout), Ok) {
             Ok(Input::Message(v)) => v,
             Ok(Input::Closed) => return Ok(()),
             #[cfg(windows)]

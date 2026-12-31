@@ -86,7 +86,13 @@ def setup_endpoint():
             process.stdout.write("Windows CI  |  SSH connection established\r\n"
                                  "Monitoring live host counters over loopback SSH\r\n\r\n"
                                  "monitor@loopback $ ")
-            await process.stdin.read()
+            while True:
+                try:
+                    if not await process.stdin.read(4096):
+                        break
+                except asyncssh.TerminalSizeChanged:
+                    # A new PTY size is normal during a desktop or window change.
+                    continue
             return
         # Reject unrelated commands. The Windows runner provides the same
         # counter format as Linux /proc and df, measured at every real poll.
@@ -194,7 +200,7 @@ def inspect(name, owner, hud, save=True):
     dpi = u.GetDpiForWindow(owner)
     results[name] = dict(screen=[u.GetSystemMetrics(i) for i in (0, 1)], window=rect(owner),
                          card=[l, t, r, b], gap=gap, dpi=dpi, port=samples[-1][1])
-    log(f"{name} {results[name]}")
+    print(f"{name} {results[name]}")
     if save:
         save_window(name, owner)
     assert l >= origin.x and t >= origin.y and b <= origin.y + box.bottom
@@ -296,6 +302,12 @@ def test():
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--frame":
         name = sys.argv[2]
+        if name == "default" and (OUT / "layout.json").exists():
+            layouts = json.loads((OUT / "layout.json").read_text())
+            for key in ["default", "wide", "resized", "restored", "other"]:
+                if key in layouts:
+                    log(f"{key} {layouts[key]}")
+            log(f"Screens checked: {[(key, item['screen'], item['gap']) for key,item in layouts.items()]}")
         path = OUT / (name + ".webp")
         if path.exists():
             data = base64.b64encode(path.read_bytes()).decode()
@@ -306,7 +318,9 @@ if __name__ == "__main__":
             test()
         except Exception:
             log(traceback.format_exc()[-1300:].replace("\n", " / "))
-            save_window("error", u.GetForegroundWindow())
+            active = u.GetForegroundWindow()
+            if title(active) in {"Loopback", "OxideTerm", "Plugin Manager"}:
+                save_window("error", active)
             raise
         finally:
             (OUT / "layout.json").write_text(json.dumps(results, indent=2))
