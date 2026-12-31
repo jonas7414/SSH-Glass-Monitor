@@ -53,6 +53,7 @@ def click(x, y):
 
 
 samples = []
+shells = []
 
 
 def setup_endpoint():
@@ -83,13 +84,19 @@ def setup_endpoint():
 
     async def respond(process):
         if not process.command:
+            received = []
+            shells.append(received)
             process.stdout.write("Windows CI  |  SSH connection established\r\n"
                                  "Monitoring live host counters over loopback SSH\r\n\r\n"
                                  "monitor@loopback $ ")
             while True:
                 try:
-                    if not await process.stdin.read(4096):
+                    data = await process.stdin.read(4096)
+                    if not data:
                         break
+                    received.append(data)
+                    if data.isalpha():
+                        process.stdout.write(data)
                 except asyncssh.TerminalSizeChanged:
                     # A new PTY size is normal during a desktop or window change.
                     continue
@@ -255,6 +262,55 @@ def close(app):
     time.sleep(1)
 
 
+def type_key(*keys):
+    for key in keys:
+        u.keybd_event(key, 0, 0, 0)
+    time.sleep(.08)
+    for key in reversed(keys):
+        u.keybd_event(key, 0, 2, 0)
+    time.sleep(.35)
+
+
+def split_hover(owner, hud):
+    before = len(shells)
+    click(235, 180)
+    type_key(0x11, 0x10, ord("D"))  # Ctrl+Shift+D splits the SSH pane vertically.
+    for _ in range(50):
+        if len(shells) > before:
+            break
+        time.sleep(.2)
+    time.sleep(3)
+    log(f"Split title {title(owner)} opened {len(shells)-before} more SSH terminals")
+    assert len(shells) == before + 1
+    click(235, 520)
+    lower, upper = shells[-1], shells[-2]
+    type_key(ord("A"))
+    assert "a" in "".join(lower), (upper, lower)
+    card = u.FindWindowW("OxideGlassV1", "SSH Glass")
+    assert card and u.IsWindowVisible(card)
+    x, y, r, _ = rect(card)
+    def details():
+        tip = u.FindWindowW("OxideGlassV1", "SSH Glass disk details")
+        return bool(tip and u.IsWindowVisible(tip))
+    checks = {}
+    for name, dx, dy in [("bar", 186, 133), ("near", 186, 139), ("label", 39, 133),
+                         ("mount", 90, 133), ("percent", 254, 133)]:
+        u.SetCursorPos(235, 520)
+        time.sleep(.25)
+        assert not details()
+        u.SetCursorPos(x + round(dx*(r-x)/282), y + round(dy*(r-x)/282))
+        time.sleep(.75)
+        checks[name] = details()
+        if name == "bar":
+            save_window("split", owner)
+        assert u.GetForegroundWindow() == owner
+    type_key(ord("B"))
+    log(f"Disk hover with lower pane active {checks} keyboard {upper!r} {lower!r}")
+    assert "b" in "".join(lower)
+    assert checks["bar"], checks
+    u.SetCursorPos(235, 520)
+
+
 def test():
     from PIL import ImageChops
     assert os.environ.get("GITHUB_ACTIONS") == "true" and (width, height) == (1024, 768)
@@ -268,6 +324,9 @@ def test():
     with ZipFile(ZIP) as archive:
         archive.extractall(PLUGIN)
     app, owner, hud = launch(config, True)
+    split_hover(owner, hud)
+    close(app)
+    app, owner, hud = launch(config)
     original = inspect("default", owner, hud)
     u.MoveWindow(owner, 48, 52, 840, 586, True)
     inspect("compact", owner, hud)
@@ -350,7 +409,7 @@ if __name__ == "__main__":
         except Exception:
             log(traceback.format_exc()[-1300:].replace("\n", " / "))
             active = u.GetForegroundWindow()
-            if title(active) in {"Loopback", "OxideTerm", "Plugin Manager"}:
+            if title(active) in {"Loopback", "Loopback (2)", "OxideTerm", "Plugin Manager"}:
                 save_window("error", active)
             raise
         finally:

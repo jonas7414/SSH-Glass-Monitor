@@ -65,24 +65,9 @@ jobs:
       - name: Summarize measured positions
         if: always()
         run: python overlay/tools/verify_layout.py --frame report
-      - name: Collect default window
+      - name: Collect split test screenshot
         if: always()
-        run: python overlay/tools/verify_layout.py --frame default
-      - name: Collect wide window
-        if: always()
-        run: python overlay/tools/verify_layout.py --frame wide
-      - name: Collect resized window
-        if: always()
-        run: python overlay/tools/verify_layout.py --frame resized
-      - name: Collect restored window
-        if: always()
-        run: python overlay/tools/verify_layout.py --frame restored
-      - name: Collect second server
-        if: always()
-        run: python overlay/tools/verify_layout.py --frame second
-      - name: Collect other window
-        if: always()
-        run: python overlay/tools/verify_layout.py --frame other
+        run: python overlay/tools/verify_layout.py --frame split
       - name: Collect failure
         if: failure()
         run: python overlay/tools/verify_layout.py --frame error
