@@ -14,6 +14,11 @@ pub fn root(node: &Value) -> bool {
         && [
             "parentNodeId",
             "proxyJump",
+            "upstreamProxy",
+            "upstream_proxy",
+            "proxy_command",
+            "proxy_jump",
+            "jump_host",
             "proxyCommand",
             "proxy",
             "jumpHost",
@@ -163,6 +168,8 @@ mod tests {
             json!({}),
             json!({"parentId":"bastion"}),
             json!({"parentId":null,"jumpHosts":["hop"]}),
+            json!({"parentId":null,"upstreamProxy":{"host":"gateway"}}),
+            json!({"parentId":null,"upstream_proxy":"gateway"}),
             json!({"parentId":null,"proxyCommand":"command"}),
         ] {
             assert!(!root(&node));

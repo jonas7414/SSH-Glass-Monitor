@@ -7,7 +7,9 @@ from playwright.sync_api import sync_playwright
 
 out = Path("evidence")
 out.mkdir(exist_ok=True)
-where = Path("migration/SSH-Glass-Migrate.html").resolve().as_uri()
+(downloaded,) = Path("dist").glob("SSH-Glass-*-Migrate.html")
+assert downloaded.read_bytes() == Path("migration/SSH-Glass-Migrate.html").read_bytes()
+where = downloaded.resolve().as_uri()
 old = "io.github.oxide-hud"
 new = "io.github.ssh-glass-monitor"
 config = {
@@ -22,7 +24,7 @@ config = {
                 "placements": [],
             }
         },
-        "other": {"preserve": True},
+        "other": {"preserve": True, "prefs": {"storage": {"theme": "dark"}}},
     },
 }
 
@@ -62,6 +64,9 @@ with sync_playwright() as pw:
     page.locator("#language").click()
     assert "Unsupported" in page.locator("#status").inner_text()
     assert "No saved" in choose({"version": 1, "storage": {}})
+    for invalid in [dict(plugins=[]), dict(settings=[]), dict(plugins={"other": {"enabled": "no"}})]:
+        assert "Unsupported" in choose({**config, **invalid})
+        assert not page.locator("#save").is_visible()
     config["plugins"][old]["enabled"] = True
     assert "Disable the old" in choose(config)
     assert all(url.startswith(("file:", "blob:")) for url in requests)

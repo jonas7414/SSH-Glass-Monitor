@@ -81,6 +81,11 @@ jobs:
         run: |
           cargo +stable build --locked --release
           python package.py target/release/oxide-hud.exe
+          version=$(python -c 'import json;print(json.load(open("plugin.json"))["version"])')
+          cd ../dist
+          tool="SSH-Glass-$version-Migrate.html"
+          cp ../migration/SSH-Glass-Migrate.html "$tool"
+          sha256sum "$tool" > "$tool.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: ssh-glass
@@ -204,13 +209,16 @@ jobs:
               select(.draft and (.prerelease | not) and .target_commitish == $sha) | .id' releases.json)
             gh api "$releases/$id" > previous.json
             jq -e --arg sha "$PREVIOUS_SHA" '.draft and .target_commitish == $sha' previous.json
-            diff <(jq -r '.assets[].name' previous.json | sort) <(find dist -type f -printf '%f\n' | sort)
+            # Permit the two new migration assets only on the first upgrade.
+            tool="SSH-Glass-${tag#v}-Migrate.html"
+            diff <({ jq -r '.assets[].name' previous.json; echo "$tool"; echo "$tool.sha256"; } | sort -u) \
+                 <(find dist -type f -printf '%f\n' | sort)
             gh release upload "$tag" dist/* --clobber
             # GitHub can reset a draft to an untagged name when tag_name is omitted.
             gh api -X PATCH "$releases/$id" -F draft=true -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
               -F body=@RELEASE.md > draft.json
           fi
-          jq -e --arg tag "$tag" --arg sha "$GITHUB_SHA" '.draft and .tag_name == $tag and (.prerelease | not) and .target_commitish == $sha and (.assets | length == 5)' draft.json
+          jq -e --arg tag "$tag" --arg sha "$GITHUB_SHA" '.draft and .tag_name == $tag and (.prerelease | not) and .target_commitish == $sha and (.assets | length == 7)' draft.json
           mkdir checked
           for path in dist/*; do
             name=$(basename "$path")

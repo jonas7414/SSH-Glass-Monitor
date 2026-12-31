@@ -25,7 +25,7 @@ def contents(source):
         yield from map(Path, ("Cargo.toml", "Cargo.lock", "package.py", "src/sample.sh",
                               "tools/Measure-SshGlass.ps1", "tools/benchmark_windows.py",
                               "tools/notices.py", "tools/verify_layout.py", "tools/catalog.py",
-                              "tools/check_packages.py"))
+                              "tools/resilience.py", "tools/check_packages.py"))
         for folder in ("src", "examples"):
             yield from sorted(Path(folder).glob("*.rs"))
 

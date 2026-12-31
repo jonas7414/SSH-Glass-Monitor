@@ -131,7 +131,7 @@ async def run_mode(directory, mode, report):
             if call.get("type") == "callHostApi":
                 requests[call["method"]] += 1
                 result = {"getTree": [] if legacy else tree, "getTokens": {}, "getVersion": host_version,
-                          "get": dict(opacity=65, hosts=hosts)}[call["method"]]
+                          "get": dict(opacity=65, hosts=hosts, autoDirect=True)}[call["method"]]
                 send(call["requestId"], result=dict(status="ok", value=result))
 
     async def frame_counts():

@@ -44,6 +44,7 @@ pub struct Workers {
     // on every tree refresh. A new connection or explicit save can try again.
     unconfirmed: HashSet<Key>,
     blocked: HashSet<Key>,
+    invalid: HashSet<Key>,
     // Compatibility decisions are scoped to this connection and its transport
     // settings. Never persist a fallback or share it between SSH sessions.
     fallback: HashMap<Key, Value>,
@@ -59,6 +60,7 @@ pub enum Backend {
 
 enum Progress {
     Sample,
+    Invalid,
     NeedsOpenSsh,
 }
 
@@ -68,6 +70,7 @@ pub enum Health {
     Starting,
     Live(Backend),
     Unavailable,
+    Invalid,
     Blocked,
 }
 
@@ -75,6 +78,9 @@ impl Workers {
     pub fn health(&self, key: &Key, series: Option<&Series>) -> Health {
         if self.blocked.contains(key) {
             return Health::Blocked;
+        }
+        if self.invalid.contains(key) {
+            return Health::Invalid;
         }
         let Some(w) = self.live.get(key) else {
             return if self.unconfirmed.contains(key) {
@@ -96,10 +102,27 @@ impl Workers {
         }
     }
 
+    // Remove the target before storage I/O. Drop the worker outside the UI
+    // lock because reaping an OpenSSH process can block.
+    pub fn stop(&mut self, shared: &Shared, name: &str) {
+        let key = {
+            let mut state = shared.lock().unwrap();
+            let Some(key) = state.targets.remove(name) else {
+                return;
+            };
+            state.stats.remove(&key);
+            #[cfg(windows)]
+            state.lookups.remove(&key);
+            key
+        };
+        self.retry(&key);
+    }
+
     // A manual retry still has to pass the ordinary visibility, endpoint
     // and SSH checks on the next tree update.
     pub fn retry(&mut self, key: &Key) {
         self.blocked.remove(key);
+        self.invalid.remove(key);
         self.unconfirmed.remove(key);
         self.fallback.remove(key);
         self.live.remove(key);
@@ -155,10 +178,17 @@ pub fn endpoint(node: &Value) -> Option<Value> {
         .then(|| json!({"host":node["host"],"username":node["username"],"port":node["port"]}))
 }
 
+// Session snapshots may omit the host application's private proxy. A
+// root node alone is never consent to open another direct connection.
+pub fn approved(cfg: &Value, name: &str, node: &Value) -> bool {
+    let saved = &cfg["hosts"][name];
+    cfg["autoDirect"] == true || (saved["allowDirect"] == true && matches(node, saved))
+}
+
 fn profile(cfg: &Value, name: &str, node: &Value) -> Option<Value> {
     // Wait for verified storage before starting even a default monitor.
     let hosts = cfg["hosts"].as_object()?;
-    if cfg["stopped"].get(name).is_some() {
+    if cfg["stopped"].get(name).is_some() || !approved(cfg, name, node) {
         return None;
     }
     match hosts.get(name) {
@@ -172,6 +202,7 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
         live: workers,
         unconfirmed,
         blocked,
+        invalid,
         fallback,
         runtime,
     } = pool;
@@ -202,6 +233,7 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
         };
         // Changing the disk, cadence or detail rows must not restart SSH.
         let fields = transport.as_object_mut().unwrap();
+        fields.remove("allowDirect");
         fields.remove("mount");
         fields.remove("pollSeconds");
         if fields.get("builtInSsh") == Some(&Value::Bool(true)) {
@@ -231,6 +263,7 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
     // Visibility gates new logins, including retries. Keep an existing sampler
     // across tab switches and splits while the configured connection stays active.
     fallback.retain(|key, previous| configs.get(key).is_some_and(|(cfg, _, _)| cfg == previous));
+    invalid.retain(|key| configs.contains_key(key));
     workers.retain(|key, w| {
         let Some((transport, sampling, _)) = configs.get(key) else {
             return false;
@@ -238,21 +271,30 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
         if transport != &w.config {
             return false;
         }
-        match w.heartbeats.try_recv() {
-            Ok(Progress::NeedsOpenSsh) => {
-                // Replace the failed attempt through the normal visibility gate
-                // below. An automatic profile gets exactly one fallback attempt.
-                fallback.insert(key.clone(), transport.clone());
-                unconfirmed.remove(key);
-                return false;
+        loop {
+            match w.heartbeats.try_recv() {
+                Ok(Progress::NeedsOpenSsh) => {
+                    // Replace the failed attempt through the normal visibility gate
+                    // below. An automatic profile gets exactly one fallback attempt.
+                    fallback.insert(key.clone(), transport.clone());
+                    unconfirmed.remove(key);
+                    return false;
+                }
+                Ok(Progress::Invalid) => {
+                    invalid.insert(key.clone());
+                    return false;
+                }
+                Ok(Progress::Sample) => {
+                    unconfirmed.remove(key);
+                    w.confirmed = true;
+                    w.last = Instant::now();
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    w.exited = true;
+                    break;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
             }
-            Ok(Progress::Sample) => {
-                unconfirmed.remove(key);
-                w.confirmed = true;
-                w.last = Instant::now();
-            }
-            Err(mpsc::TryRecvError::Disconnected) => w.exited = true,
-            Err(mpsc::TryRecvError::Empty) => {}
         }
         if unconfirmed.contains(key) && w.exited {
             // Reap a failed initial login promptly. Only a saved profile retries.
@@ -263,13 +305,18 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
                 return false;
             }
             w.sampling = *sampling;
-            w.last = Instant::now();
         }
-        w.last.elapsed() < w.sampling.poll.worker_timeout()
+        // Initial samples are one second apart even at a 60 s poll interval.
+        // A settings edit or an incomplete reply cannot renew this deadline.
+        if !w.confirmed && w.last.elapsed() >= Duration::from_secs(16) {
+            invalid.insert(key.clone());
+            return false;
+        }
+        !w.confirmed || w.last.elapsed() < w.sampling.poll.worker_timeout()
     });
     unconfirmed.retain(|key| configs.get(key).is_some_and(|(_, _, auto)| *auto));
     for (key, name) in visible {
-        if workers.contains_key(&key) || blocked.contains(&key) {
+        if workers.contains_key(&key) || blocked.contains(&key) || invalid.contains(&key) {
             continue;
         }
         let (transport, sampling, automatic) = configs.remove(&key).unwrap();
@@ -427,7 +474,7 @@ fn spawn(
     backend: Backend,
 ) -> io::Result<Worker> {
     let (changes, updates) = tokio::sync::mpsc::unbounded_channel();
-    let (tx, rx) = mpsc::sync_channel(1);
+    let (tx, rx) = mpsc::sync_channel(2);
     let script = include_str!("sample.sh").replace("\r\n", "\n");
     let owner = if backend == Backend::BuiltIn {
         // One event loop for every built-in monitor, even across different hosts.
@@ -522,6 +569,7 @@ async fn monitor(
 ) {
     let mut current = sampling;
     let mut first = true;
+    let mut misses = 0;
     let mut lines = Vec::new();
     let mut buf = Vec::new();
     let mut cache = processes::Cache::default();
@@ -542,19 +590,30 @@ async fn monitor(
             let Some(series) = s.stats.get_mut(&key) else {
                 break;
             };
-            if matches!(
-                tx.try_send(Progress::Sample),
-                Err(mpsc::TrySendError::Disconnected(_))
-            ) {
-                break;
-            }
-            if let Some(reading) = reading {
-                series.apply(reading, current.poll);
+            // A baseline, malformed reply or counter reset is not a point.
+            // Allow a new baseline and one transient error before pausing.
+            if reading
+                .and_then(|r| series.apply(r, current.poll))
+                .is_some()
+            {
+                misses = 0;
+                if matches!(
+                    tx.try_send(Progress::Sample),
+                    Err(mpsc::TrySendError::Disconnected(_))
+                ) {
+                    break;
+                }
+            } else {
+                misses += 1;
+                if misses >= 3 {
+                    let _ = tx.try_send(Progress::Invalid);
+                    break;
+                }
             }
         }
         // The first reading only establishes a baseline for rates. Get the
         // first usable point promptly, even on a 60-second profile.
-        let mut next = if first {
+        let mut next = if first || misses > 0 {
             first = false;
             Instant::now() + Duration::from_secs(1)
         } else {
@@ -621,7 +680,8 @@ async fn monitor(
 fn splitting_or_closing_the_original_pane_keeps_only_that_connections_history() {
     let shared = Shared::default();
     let mut workers = Workers::default();
-    let cfg = json!({"hosts":{"lab":{"host":"localhost","port":22,"username":"dev"}}});
+    let cfg =
+        json!({"autoDirect":true,"hosts":{"lab":{"host":"localhost","port":22,"username":"dev"}}});
     let mut node = json!({
         "label":"lab","id":"node-1","connectionId":"conn-1","connectionState":"active","parentId":null,
         "host":"localhost","port":22,"username":"dev","terminalIds":["1"]
@@ -662,7 +722,7 @@ fn defaults_only_use_a_valid_endpoint_after_storage_load() {
         "builtInSsh":false,"identityFile":"untrusted","knownHostsFile":"untrusted","pollSeconds":1,
         "mount":"/backup","showUsers":true,"showCpuTop":true});
     assert!(profile(&Value::Null, "lab", &node).is_none());
-    let empty = json!({"hosts":{}});
+    let empty = json!({"autoDirect":true,"hosts":{}});
     let auto = profile(&empty, "lab", &node).unwrap();
     assert_eq!(auto, json!({"host":"lab","port":2222,"username":"dev"}));
     assert_eq!(Backend::select(&auto, false), Backend::BuiltIn);
@@ -672,7 +732,7 @@ fn defaults_only_use_a_valid_endpoint_after_storage_load() {
     assert_eq!(PollInterval::for_host(&auto).seconds(), 3);
     assert_eq!(details::Fields::for_host(&auto).tick(), b"\n");
     assert!(processes::Options::for_host(&auto) == processes::Options::default());
-    let saved = json!({"hosts":{"lab":node}});
+    let saved = json!({"autoDirect":true,"hosts":{"lab":node}});
     assert_eq!(profile(&saved, "lab", &node), Some(node.clone()));
     let mut other = node;
     other["port"] = json!(22);
@@ -690,7 +750,7 @@ fn compatibility_choice_is_scoped_to_the_connection_and_transport() {
     let auto = endpoint(&tree[0]).unwrap();
     let key = resolve(&tree)["lab"].clone();
     pool.fallback.insert(key.clone(), auto.clone());
-    let mut cfg = json!({"hosts":{}});
+    let mut cfg = json!({"autoDirect":true,"hosts":{}});
     sync(&shared, &mut pool, &tree, &cfg);
     assert!(pool.fallback.contains_key(&key));
     cfg["hosts"]["lab"] = auto.clone();
@@ -739,7 +799,7 @@ fn fallback_preserves_strict_openssh_checks() {
 fn auto_monitor_respects_visibility_stop_and_new_connection_ids() {
     let shared = Shared::default();
     let mut pool = Workers::default();
-    let mut cfg = json!({"hosts":{},"opacity":85});
+    let mut cfg = json!({"autoDirect":true,"hosts":{},"opacity":85});
     let mut node = json!({"label":"lab","id":"n","connectionId":"c","connectionState":"active","parentId":null,
         "host":"localhost","port":22,"username":"dev","terminalIds":["1"]});
     sync(&shared, &mut pool, &json!([node]), &cfg);
@@ -928,7 +988,7 @@ fn jump_host_blocks_default_saved_retry_and_fallback() {
         "host":"lab.invalid","port":22,"username":"dev","terminalIds":["1"],"parentId":"jump"}]);
     let key = resolve(&tree)["lab"].clone();
     let mut pool = Workers::default();
-    let mut cfg = json!({"hosts":{}});
+    let mut cfg = json!({"autoDirect":true,"hosts":{}});
     for builtin in [true, false] {
         pool.retry(&key);
         pool.fallback
@@ -942,4 +1002,149 @@ fn jump_host_blocks_default_saved_retry_and_fallback() {
     }
     sync(&shared, &mut pool, &json!([]), &cfg);
     assert!(pool.blocked.is_empty());
+}
+
+#[cfg(test)]
+mod regressions {
+    use super::*;
+
+    fn tree() -> Value {
+        json!([{"label":"lab","id":"n","connectionId":"c","connectionState":"active","parentId":null,
+          "host":"example.invalid","port":22,"username":"demo","terminalIds":["1"]}])
+    }
+    fn click(id: &str, value: &str) -> Value {
+        json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":"glass-settings","type":"click","controlId":id,"value":value}})
+    }
+    fn sampling() -> Sampling {
+        Sampling {
+            poll: PollInterval::default(),
+            fields: details::Fields::for_host(&Value::Null),
+            top: processes::Options::for_host(&Value::Null),
+        }
+    }
+
+    #[test]
+    fn stop_cancels_now_despite_failed_missing_or_out_of_order_storage_replies() {
+        for (saved, failure) in [(false, "error"), (true, "timeout"), (false, "mismatch")] {
+            let tree = tree();
+            let transport = endpoint(&tree[0]).unwrap();
+            let mut cfg = json!({"hosts":{},"autoDirect":true});
+            if saved {
+                cfg["hosts"]["lab"] = transport.clone();
+            }
+            let key = resolve(&tree)["lab"].clone();
+            let shared = Shared::default();
+            let mut pool = Workers::default();
+            let mut ui = settings::Settings::default();
+            let original = json!({"status":"ok","value":cfg});
+            ui.response("load-glass", &original).unwrap();
+            update_monitors(&mut ui, &shared, &mut pool, &tree).unwrap();
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let (changes, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let (_tx, heartbeats) = mpsc::sync_channel(1);
+            pool.live.insert(
+                key.clone(),
+                Worker {
+                    _owner: Owner::BuiltIn(rt.spawn(std::future::pending())),
+                    backend: Backend::BuiltIn,
+                    sampling: sampling(),
+                    config: transport,
+                    changes: Arc::new(changes),
+                    last: Instant::now(),
+                    confirmed: true,
+                    exited: false,
+                    heartbeats,
+                },
+            );
+            let other = Key::default();
+            {
+                let mut state = shared.lock().unwrap();
+                state.stats.entry(key.clone()).or_default();
+                state.targets.insert("unrelated".into(), other.clone());
+                state.stats.entry(other.clone()).or_default();
+            }
+            let stop = click(if saved { "remove-0" } else { "stopAuto" }, "lab");
+            ui.handle_event(&stop, &shared, &mut pool).unwrap();
+            assert!(pool.live.is_empty());
+            assert!(!shared.lock().unwrap().stats.contains_key(&key));
+            assert!(shared.lock().unwrap().stats.contains_key(&other));
+            match failure {
+                "error" => ui
+                    .response("write-glass-1", &json!({"status":"error"}))
+                    .unwrap(),
+                "timeout" => ui
+                    .check_timeout(Instant::now() + Duration::from_secs(15))
+                    .unwrap(),
+                _ => {
+                    for i in 1..=4 {
+                        update_monitors(&mut ui, &shared, &mut pool, &tree).unwrap();
+                        ui.response(&format!("verify-1-{i}"), &original).unwrap();
+                    }
+                }
+            }
+            assert_eq!(ui.saved["stopped"]["lab"], true);
+            ui.handle_event(&click("retrySave", ""), &shared, &mut pool)
+                .unwrap();
+            ui.response("verify-1-0", &original).unwrap();
+            update_monitors(&mut ui, &shared, &mut pool, &tree).unwrap();
+            assert!(shared.lock().unwrap().targets.is_empty());
+            let persisted = ui.saved.clone();
+            ui.response("verify-2-1", &json!({"status":"ok","value":persisted}))
+                .unwrap();
+            let mut reopened = settings::Settings::default();
+            reopened
+                .response("load-glass", &json!({"status":"ok","value":persisted}))
+                .unwrap();
+            assert!(profile(&reopened.saved, "lab", &tree[0]).is_none());
+        }
+    }
+
+    #[test]
+    fn hidden_proxy_route_needs_consent_even_for_an_old_profile() {
+        let mut node = tree()[0].clone();
+        let mut cfg = json!({"hosts":{}});
+        assert!(route::root(&node));
+        node["allowDirect"] = json!(true);
+        node["autoDirect"] = json!(true);
+        assert!(profile(&cfg, "lab", &node).is_none());
+        cfg["hosts"]["lab"] = endpoint(&node).unwrap();
+        assert!(profile(&cfg, "lab", &node).is_none());
+        cfg["hosts"]["lab"]["allowDirect"] = json!(true);
+        assert!(profile(&cfg, "lab", &node).is_some());
+        node["port"] = json!(2222);
+        assert!(profile(&cfg, "lab", &node).is_none());
+        assert!(profile(&cfg, "other", &node).is_none());
+        cfg["autoDirect"] = json!(true);
+        assert!(profile(&cfg, "other", &node).is_some());
+    }
+
+    #[test]
+    fn incomplete_replies_never_signal_a_sample_and_eventually_stop() {
+        let key = resolve(&tree())["lab"].clone();
+        let shared = Shared::default();
+        shared.lock().unwrap().stats.entry(key.clone()).or_default();
+        let (_changes, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, heartbeats) = mpsc::sync_channel(2);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let mut input = Vec::new();
+        let data = b"C 100 30\nN 0 0\nT 111\nEND\n".repeat(3);
+        let mut response = data.as_slice();
+        rt.block_on(monitor(
+            Connection::Pipes(&mut input, &mut response),
+            shared.clone(),
+            key.clone(),
+            sampling(),
+            rx,
+            tx,
+        ));
+        assert!(matches!(heartbeats.try_recv(), Ok(Progress::Invalid)));
+        let state = shared.lock().unwrap();
+        assert!(state.stats[&key].prev.is_none());
+        assert!(state.stats[&key].points.is_empty());
+    }
 }

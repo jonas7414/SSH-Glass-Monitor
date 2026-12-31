@@ -40,6 +40,9 @@ jobs:
           - version: '2.6.0'
             test: guards
             digest: *stable
+          - version: '2.6.0'
+            test: resilience
+            digest: *stable
     env:
       OXIDETERM_VERSION: ${{ matrix.version }}
     steps:

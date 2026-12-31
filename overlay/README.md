@@ -20,7 +20,11 @@ On **2.0.13–2.2.4**, connection and tab changes trigger updates to the host li
 
 ## Before enabling automatic monitoring
 
-**A visible SSH terminal can start a second login without a prompt.** Monitoring continues in the background when you switch tabs. The extra connection consumes bandwidth and can appear in server audit logs. Enable this native plugin only where separate, direct logins are allowed. **Stop** ends monitoring for that profile and keeps the terminal connected. To stop every monitor, disable SSH Glass in Plugin Manager. To remove it, use the trash icon there. You do not need to delete your SSH keys, connections or OxideTerm settings.
+**Direct logins require approval.** In **SSH Glass → Settings**, verify the address, port and account, then choose **Allow direct SSH & save**. This allows one profile and endpoint. For a network where every host permits direct access, you can instead enable **Allow automatic direct SSH for all eligible hosts** once. Turning this off retains individual approvals. Jump and proxy rules still take priority. Migration never grants direct access.
+
+**Stop** cancels sampling immediately. If storage fails, the host stays stopped for this run. Use **Retry save** before restarting to keep it stopped. On polling hosts (2.2.5 and newer), a session snapshot expires after eight seconds without a fresh update. Three consecutive replies without a usable point pause sampling. Check Linux counters and use **Retry**.
+
+After approval, a visible SSH terminal can start a second login. Monitoring continues in the background when you switch tabs. The extra connection consumes bandwidth and can appear in server audit logs. Enable this native plugin only where separate, direct logins are allowed. **Stop** ends monitoring for that profile and keeps the terminal connected. To stop every monitor, disable SSH Glass in Plugin Manager. To remove it, use the trash icon there. You do not need to delete your SSH keys, connections or OxideTerm settings.
 
 | Permission | What SSH Glass uses it for |
 | --- | --- |
@@ -36,13 +40,13 @@ The [third-party notices](THIRD_PARTY_NOTICES.txt) cover Rust dependencies. Both
 
 ## Install on Windows x64
 
-**Moving from `io.github.oxide-hud`** (including the earlier v0.2.22 draft) — Disable the old plugin before enabling the new one. Keep the old plugin installed until you have verified the move. OxideTerm treats `io.github.ssh-glass-monitor` as a separate plugin with new permission approval. Without migration, defaults apply and previously stopped hosts can start monitoring again.
+**Moving from `io.github.oxide-hud`** (including the earlier v0.2.22 draft) — Disable the old plugin before enabling the new one. Keep the old plugin installed until you have verified the move. OxideTerm treats `io.github.ssh-glass-monitor` as a separate plugin with new permission approval. Without migration the list of stopped hosts is lost. Enabling automatic direct access could restart those monitors.
 
-To keep preferences, **before enabling the new ID**, exit OxideTerm including the tray and back up `%APPDATA%\OxideTerm\plugin-config.json`. Download the [offline settings tool](https://github.com/jonas7414/SSH-Glass-Monitor/blob/main/migration/SSH-Glass-Migrate.html) with **Download raw file**, open it locally in Edge or Chrome and select the original file. Replace it with the downloaded copy named `plugin-config.json` while OxideTerm is still closed. Only the old `glassProfiles` preferences are copied to the new ID, including stopped hosts, key paths and card layouts. The tool leaves existing new-ID data untouched. Keep both files private. After checking the new settings, remove the disabled old plugin. To undo the move, close OxideTerm and restore the backup.
+To keep preferences, **before enabling the new ID**, exit OxideTerm including the tray and back up `%APPDATA%\OxideTerm\plugin-config.json`. Download the [v0.2.22 offline settings tool](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.22/SSH-Glass-0.2.22-Migrate.html) and its [SHA-256 file](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.22/SSH-Glass-0.2.22-Migrate.html.sha256). The [reviewed source](https://github.com/jonas7414/SSH-Glass-Monitor/blob/2290e6a96a3a846c1bc23ab1dfb4391b39a8094a/migration/SSH-Glass-Migrate.html) has SHA-256 `5282c539e6a2868b4be9933ca549ecfd2d47a92b99ec314b21e82051a1363279`. Verify the file, open it locally in Edge or Chrome and select the original file. Replace it with the downloaded copy named `plugin-config.json` while OxideTerm is still closed. Only the old `glassProfiles` preferences are copied to the new ID, including stopped hosts, key paths and card layouts. The tool leaves existing new-ID data untouched. Keep both files private. After checking the new settings, remove the disabled old plugin. To undo the move, close OxideTerm and restore the backup.
 
 1. Install Windows OpenSSH Client. You need direct, non-interactive key or agent access and a verified host key in OpenSSH’s known_hosts. OxideTerm’s stored passwords and trust decisions are separate.
 2. Disable any previous version. In **Plugin Manager → Installed → Open Directory**, create `io.github.ssh-glass-monitor` and extract the Windows ZIP into it. Check that `plugin.json` sits directly in this folder. Use **Refresh** and enable **SSH Glass Monitor**. Review the native process permissions before enabling.
-3. Connect to a Linux SSH host with a unique profile name and keep the terminal visible. The card appears at the top right after a few seconds. The plugin leaves your terminal in focus on first use.
+3. Connect to a Linux SSH host with a unique profile name. Open **SSH Glass → Settings** and approve direct access for that host or enable automatic access as described above. Return to the SSH tab. The card appears at the top right after a few seconds.
 4. To customize the card, open **SSH Glass → Settings** in the sidebar and select **SSH host**. Choose a mount in **Disk**, adjust the interval, opacity or optional details, then click **Save & monitor**.
 
 **New connections** prefer built-in SSH and switch to Windows OpenSSH automatically when needed. They use a 3-second poll interval, a one-minute chart and the root disk `/`. The five optional features start off. Opacity follows the global setting, initially 65%. A host record is created only when you save settings or change the disk on the card.
@@ -173,7 +177,7 @@ Clicks pass through the readings and charts. The two handles and the disk select
 
 ## Automatic SSH selection
 
-New connections and saved profiles without an explicit preference use **Prefer built-in SSH** by default. No setup is needed per host. Compatible monitors share one event loop without starting `ssh.exe`. Each keeps its own authentication, readings and history. The chart target stays at 30 FPS.
+New connections and saved profiles without an explicit preference use **Prefer built-in SSH** by default. After approving direct access, the plugin chooses the SSH client automatically. Compatible monitors share one event loop without starting `ssh.exe`. Each keeps its own authentication, readings and history. The chart target stays at 30 FPS.
 
 **SSH Glass → Settings** shows **Built-in SSH**, **OpenSSH · fallback** or **Windows OpenSSH** beside **Live**. To always use Windows OpenSSH for a specific host, clear **Prefer built-in SSH** under **Connection** and click **Save & monitor**. A migrated opt-out stays in effect.
 

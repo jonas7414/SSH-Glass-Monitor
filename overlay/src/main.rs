@@ -344,6 +344,62 @@ fn update_monitors(
     ui.sync_controls(shared)
 }
 
+// Polling hosts may answer more slowly than our two-second cadence. Accept a
+// delayed snapshot only if it is newer than the one in use. Age from send
+// time so a late reply cannot renew an obsolete session for another lease.
+#[derive(Default)]
+struct TreePoll {
+    seq: u64,
+    outstanding: VecDeque<(String, Instant)>,
+    applied: Option<Instant>,
+}
+
+impl TreePoll {
+    const TTL: Duration = TREE_INTERVAL.saturating_mul(4);
+
+    fn expired(&mut self, now: Instant) -> bool {
+        while self
+            .outstanding
+            .front()
+            .is_some_and(|(_, sent)| now.duration_since(*sent) >= Self::TTL)
+        {
+            self.outstanding.pop_front();
+        }
+        if self
+            .applied
+            .is_some_and(|sent| now.duration_since(sent) >= Self::TTL)
+        {
+            self.applied = None;
+            return true;
+        }
+        false
+    }
+
+    fn issue(&mut self, now: Instant) -> &str {
+        self.seq += 1;
+        self.outstanding
+            .push_back((format!("tree-{}", self.seq), now));
+        &self.outstanding.back().unwrap().0
+    }
+
+    fn accept(&mut self, id: &str, now: Instant) -> bool {
+        let Some(index) = self
+            .outstanding
+            .iter()
+            .position(|(pending, _)| pending == id)
+        else {
+            return false;
+        };
+        let sent = self.outstanding[index].1;
+        self.outstanding.drain(..=index);
+        if now.duration_since(sent) >= Self::TTL {
+            return false;
+        }
+        self.applied = Some(sent);
+        true
+    }
+}
+
 fn run() -> io::Result<()> {
     let shared = Shared::default();
     let (tx, rx) = mpsc::sync_channel(4);
@@ -375,14 +431,15 @@ fn run() -> io::Result<()> {
     let mut active = false;
     let mut ui = settings::Settings::default();
     let mut next = Instant::now();
-    let mut seq = 0u64;
+    let mut poll = TreePoll::default();
     let mut workers = sampler::Workers::default();
     let mut theme_seq = 0u64;
     let mut theme_id = String::new();
-    let mut tree_id = String::new();
+    let mut initial_pending = false;
     let mut event_tree = None;
     loop {
         if active && Instant::now() >= next {
+            ui.check_timeout(Instant::now())?;
             if let Some(tree) = &event_tree {
                 // Visibility and SSH readiness can change without a tree event.
                 // Do not queue repeated host requests on an idle legacy pipe.
@@ -390,9 +447,11 @@ fn run() -> io::Result<()> {
                 ui.observe(&shared, &workers);
                 ui.sync_controls(&shared)?;
             } else {
-                seq += 1;
-                tree_id = format!("tree-{seq}");
-                settings::request(&tree_id, "sessions", "getTree", json!({}))?;
+                let now = Instant::now();
+                if poll.expired(now) {
+                    update_monitors(&mut ui, &shared, &mut workers, &Value::Null)?;
+                }
+                settings::request(poll.issue(now), "sessions", "getTree", json!({}))?;
             }
             next = Instant::now() + TREE_INTERVAL;
         }
@@ -430,8 +489,8 @@ fn run() -> io::Result<()> {
                 {
                     shared.lock().unwrap().theme = theme;
                 }
-            } else if id == tree_id {
-                tree_id.clear();
+            } else if (id == "tree-initial" && initial_pending) || poll.accept(id, Instant::now()) {
+                initial_pending = false;
                 let tree = if r["status"] == "ok" {
                     &r["value"]
                 } else {
@@ -467,9 +526,7 @@ fn run() -> io::Result<()> {
             {
                 active = true;
                 event_tree = start_session_feed(&mut ui, &rx, id)?;
-                if event_tree.is_some() {
-                    tree_id = "tree-initial".into();
-                }
+                initial_pending = event_tree.is_some();
                 theme_id = settings::request_theme(theme_seq)?;
                 #[cfg(windows)]
                 win::start(shared.clone(), wake.clone());
@@ -481,7 +538,7 @@ fn run() -> io::Result<()> {
             "sendEvent" if active => {
                 if let Some(cached) = event_tree.as_mut() {
                     if k["event"]["name"] == "sessions.treeChanged" {
-                        tree_id.clear();
+                        initial_pending = false;
                         cached.clone_from(&k["event"]["payload"]);
                     }
                     update_monitors(&mut ui, &shared, &mut workers, cached)?;
@@ -491,7 +548,7 @@ fn run() -> io::Result<()> {
                     theme_seq += 1;
                     theme_id = settings::request_theme(theme_seq)?;
                 } else {
-                    ui.event(&k["event"])?;
+                    ui.handle_event(&k["event"], &shared, &mut workers)?;
                     if let Some(key) = ui.retry.take() {
                         workers.retry(&key);
                     }
@@ -524,6 +581,31 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delayed_trees_are_ordered_and_expire_even_when_the_host_stops_replying() {
+        let mut poll = TreePoll::default();
+        let t = Instant::now();
+        let first = poll.issue(t).to_owned();
+        let second = poll.issue(t + TREE_INTERVAL).to_owned();
+        assert!(poll.accept(&first, t + TREE_INTERVAL));
+        assert!(!poll.accept(&first, t + TREE_INTERVAL));
+        let third = poll.issue(t + 2 * TREE_INTERVAL).to_owned();
+        assert!(poll.accept(&third, t + 2 * TREE_INTERVAL));
+        assert!(!poll.accept(&second, t + 2 * TREE_INTERVAL));
+        assert!(!poll.expired(t + TreePoll::TTL));
+        assert!(poll.expired(t + TreePoll::TTL + 2 * TREE_INTERVAL));
+        assert!(!poll.expired(t + TreePoll::TTL + 3 * TREE_INTERVAL));
+        for i in 10..100 {
+            let now = t + TREE_INTERVAL * i;
+            poll.expired(now);
+            poll.issue(now);
+            assert!(poll.outstanding.len() <= 4);
+        }
+        assert!(!poll.accept("tree-93", t + TREE_INTERVAL * 103));
+        let latest = poll.issue(t + TREE_INTERVAL * 104).to_owned();
+        assert!(poll.accept(&latest, t + TREE_INTERVAL * 104));
+    }
+
     #[test]
     fn runtime_identity_matches_packaged_manifest() {
         let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();

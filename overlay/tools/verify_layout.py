@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import time
+import threading
 import traceback
 from ctypes import wintypes as wt
 from pathlib import Path
@@ -66,6 +67,7 @@ ENABLE, DISABLE, REMOVE = {
     "2.6.0": ((892, 439), (892, 469), (928, 469)),
     "2.7.0-beta.4": ((879, 403), (879, 433), (915, 433)),
 }[HOST]
+incomplete = threading.Event()
 streams = set()
 sampler_starts = []
 samples = []
@@ -129,7 +131,6 @@ async def process_report(metric):
 def setup_endpoint():
     # Both real clients use a throwaway identity on a clean hosted runner.
     import asyncio
-    import threading
     import uuid
 
     import asyncssh
@@ -208,6 +209,8 @@ def setup_endpoint():
                 f"N {net.bytes_recv} {net.bytes_sent}\nT {time.time() - psutil.boot_time():.1f}\n"
                 f"D {round(disk.percent)}% {disk.total // 1024} {disk.used // 1024} {disk.free // 1024} /\n{logins}END\n"
             )
+            if incomplete.is_set():
+                sample = "C 100 10\nT 110\nN 1 1\nEND\n"
             process.stdout.write(sample)
             samples.append((time.monotonic(), process.get_extra_info("sockname")[1], sample))
 
@@ -608,10 +611,18 @@ def guard_checks(config):
     for denied in required:
         expect_rejection(PLUGIN_ID, {"capabilities": [cap for cap in required if cap != denied]})
     log("Protocol checks: previous ID and each missing capability prevented activation.")
+    app, owner, _ = launch(config, first=True, blocked=True)
+    save_window("no-direct-consent", owner)
+    close(app)
+    log("An active terminal without visible proxy metadata required explicit direct SSH consent.")
+    prefs = DATA / "plugin-config.json"
+    data = json.loads(prefs.read_bytes())
+    data.setdefault("storage", {})[PLUGIN_ID] = {"glassProfiles": {"hosts": {}, "autoDirect": True}}
+    prefs.write_text(json.dumps(data))
     path = Path(os.environ["USERPROFILE"]) / ".ssh/config"
     with path.open("x", encoding="ascii") as f:
         f.write("Host ci-alias\n    HostName 127.0.0.1\n    ProxyJump gateway.invalid\n")
-    app, _, _ = launch(config, first=True, blocked=True)
+    app, _, _ = launch(config, blocked=True)
     close(app)
     # Only the disposable fixture changes. Keep the endpoint and identity.
     path.write_text("Host ci-alias\n    HostName 127.0.0.1\n", encoding="ascii")
@@ -772,7 +783,9 @@ def test():
         fixture = json.dumps({"version": 1, "storage": storage}).encode()
         migrated = subprocess.check_output(["node", "migration/check.mjs", "--fixture"], input=fixture)
         assert json.loads(migrated)["storage"][PLUGIN_ID]["glassProfiles"] == profile
-        (DATA / "plugin-config.json").write_bytes(migrated)
+        data = json.loads(migrated)
+        data["storage"][PLUGIN_ID]["glassProfiles"]["hosts"]["Loopback"]["allowDirect"] = True
+        (DATA / "plugin-config.json").write_text(json.dumps(data))
         log("Loaded old-ID detail preferences through the offline migration tool.")
     with ZipFile(ZIP) as archive:
         assert json.loads(archive.read("plugin.json"))["id"] == PLUGIN_ID
@@ -780,6 +793,16 @@ def test():
     if "--guards" in sys.argv:
         guard_checks(config)
         return
+    if "--resilience" in sys.argv:
+        from resilience import exercise
+        exercise(PLUGIN, config, streams, samples, sampler_starts, incomplete, log)
+        return
+    if not DETAILS:
+        # This independent fixture simulates the user's one-time opt-in.
+        prefs = {"hosts": {}, "autoDirect": True}
+        (DATA / "plugin-config.json").write_text(json.dumps({
+            "version": 1, "storage": {PLUGIN_ID: {"glassProfiles": prefs}}
+        }))
     app, owner, hud = launch(config, True)
     if "--lifecycle" in sys.argv:
         lifecycle(config, app, owner, hud)

@@ -1,4 +1,5 @@
 """Cross-check Windows and source packages against the checked-out commit."""
+import hashlib
 import json
 import re
 import stat
@@ -26,6 +27,16 @@ def check(out):
     entry = manifest["runtime"]["entry"]
     assert version == tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
     expected = {"plugin.json", "LICENSE", "THIRD_PARTY_NOTICES.txt", "README.md", "README.zh-TW.md"}
+    tool = out / f"SSH-Glass-{version}-Migrate.html"
+    original = ROOT.parent / "migration/SSH-Glass-Migrate.html"
+    assert tool.read_bytes() == original.read_bytes()
+    digest = hashlib.sha256(tool.read_bytes()).hexdigest()
+    assert tool.with_suffix(".html.sha256").read_text().split() == [digest, tool.name]
+    for base in [ROOT, ROOT.parent]:
+        for doc in ("README.md", "README.zh-TW.md"):
+            text = (base / doc).read_text(encoding="utf-8")
+            assert digest in text and f"/releases/download/v{version}/{tool.name}" in text
+            assert "/blob/main/migration/" not in text
     common = set()
     for kind in ("Windows-x64", "source"):
         path = out / f"SSH-Glass-{version}-{kind}.zip"

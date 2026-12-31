@@ -176,6 +176,10 @@ pub struct Settings {
     last: Value,
     pending: Option<Value>,
     verify: usize,
+    write_seq: u64,
+    deadline: Option<Instant>,
+    local_restriction: bool,
+    selection_seq: u64,
     page: usize,
     ready: bool,
     actual_size: bool,
@@ -209,7 +213,7 @@ impl Settings {
             PANEL,
             json!({"kind":"form","title":"SSH Glass","sections":[{"id":"glass","controls":[
                {"kind":"row","children":[{"kind":"button","id":"open","label":"Settings","icon":"settings","variant":"outline","size":"small"}]},
-               {"kind":"markdown","text":"Visible SSH terminals start a separate direct SSH login. Sampling continues in background tabs. Use Stop in Settings to disconnect the monitor. Drag the six dots to move or the lower-left corner to resize. Each server remembers its layout. Right-click the dots to reset."}
+               {"kind":"markdown","text":"Allow direct SSH in Settings before monitoring a host. OxideTerm may hide proxy settings. Sampling continues in background tabs. Use Stop in Settings to disconnect the monitor. Drag the six dots to move or the lower-left corner to resize. Each server remembers its layout. Right-click the dots to reset."}
             ]}]}),
         )?;
         self.render()?;
@@ -217,6 +221,7 @@ impl Settings {
     }
     fn select(&mut self, name: String) {
         self.scan = None;
+        self.selection_seq += 1;
         self.selected = name;
         let saved = &self.saved["hosts"][&self.selected];
         let mut draft = self.hosts.get(&self.selected).cloned().unwrap_or_default();
@@ -271,7 +276,10 @@ impl Settings {
             );
             if *name == self.selected {
                 self.monitor_changed = true;
-                if matches!(health, Health::Unavailable | Health::Blocked) && self.pending.is_none()
+                if matches!(
+                    health,
+                    Health::Unavailable | Health::Invalid | Health::Blocked
+                ) && self.pending.is_none()
                 {
                     self.notice.clear();
                 }
@@ -326,33 +334,63 @@ impl Settings {
             self.ready = true;
             self.select(self.selected.clone());
             self.render()?;
-        } else if id == "write-glass"
-            && self.pending.is_some()
-            && self.verify == 0
-            && r["status"] == "ok"
-        {
-            request("verify-0", "storage", "get", json!({"key":KEY}))?;
-        } else if id == format!("verify-{}", self.verify) && self.pending.is_some() {
-            if r["status"] == "ok" && self.pending.as_ref() == Some(&r["value"]) {
-                let saved = self.pending.take().unwrap();
-                self.notice = if saved["stopped"].as_object().map_or(0, |m| m.len())
-                    > self.saved["stopped"].as_object().map_or(0, |m| m.len())
-                {
-                    "Monitoring stopped."
-                } else {
-                    "Saved. Return to the SSH terminal to see the overlay."
+        } else if self.pending.is_some() {
+            // A late response from an older write (including a save overtaken
+            // by Stop) cannot approve this write or roll back a local stop.
+            if id == format!("write-glass-{}", self.write_seq) {
+                if r["status"] != "ok" {
+                    return self.failed_write();
                 }
-                .into();
-                self.saved = saved;
-            } else if self.verify >= 4 {
-                self.pending = None;
-                self.notice =
-                    "Save could not be verified. Check plugin permissions and try again.".into();
+                if self.verify == 0 {
+                    self.verify_write()?;
+                }
+            } else if let Some(n) = id
+                .strip_prefix(&format!("verify-{}-", self.write_seq))
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|n| *n <= self.verify)
+            {
+                if r["status"] == "ok" && self.pending.as_ref() == Some(&r["value"]) {
+                    self.deadline = None;
+                    self.saved = self.pending.take().unwrap();
+                    self.notice = if self.local_restriction {
+                        "Monitoring preferences saved."
+                    } else {
+                        "Saved. Return to the SSH terminal to see the overlay."
+                    }
+                    .into();
+                    self.local_restriction = false;
+                    self.render()?;
+                } else if n >= 4 {
+                    return self.failed_write();
+                }
             }
-            self.render()?;
         }
         Ok(())
     }
+
+    fn verify_write(&self) -> io::Result<()> {
+        request(
+            &format!("verify-{}-{}", self.write_seq, self.verify),
+            "storage",
+            "get",
+            json!({"key":KEY}),
+        )
+    }
+
+    fn failed_write(&mut self) -> io::Result<()> {
+        self.deadline = None;
+        self.pending = None;
+        self.notice = "Save could not be verified. Check plugin permissions and try again.".into();
+        self.render()
+    }
+
+    pub fn check_timeout(&mut self, now: Instant) -> io::Result<()> {
+        if self.deadline.is_some_and(|limit| now >= limit) {
+            self.failed_write()?;
+        }
+        Ok(())
+    }
+
     pub fn refresh(&mut self, tree: &Value) -> io::Result<()> {
         let valid = resolve(tree);
         let mut roots = HashSet::new();
@@ -415,14 +453,9 @@ impl Settings {
                 self.disks = disks;
             }
         }
-        if self.pending.is_some() {
+        if self.pending.is_some() && self.verify < 4 {
             self.verify += 1;
-            request(
-                &format!("verify-{}", self.verify),
-                "storage",
-                "get",
-                json!({"key":KEY}),
-            )?;
+            self.verify_write()?;
         }
         if dirty {
             self.render()?;
@@ -511,12 +544,29 @@ impl Settings {
             && self.saved["hosts"].get(&self.selected).is_none()
             && self.saved["stopped"].get(&self.selected).is_none()
     }
-    fn stop(&mut self, name: &str) -> io::Result<()> {
-        let mut cfg = self.saved.clone();
-        cfg["hosts"].as_object_mut().unwrap().remove(name);
-        cfg["stopped"][name] = json!(true);
+    fn approved(&self) -> bool {
+        sampler::approved(&self.saved, &self.selected, &self.draft)
+    }
+
+    fn stop(
+        &mut self,
+        name: &str,
+        shared: &Shared,
+        workers: &mut sampler::Workers,
+    ) -> io::Result<()> {
+        // Restrictive changes apply before the first storage request. Only a
+        // verified, explicit resume can remove a stop from this process.
+        if self.selected == name {
+            self.selection_seq += 1;
+            self.scan = None;
+        }
+        workers.stop(shared, name);
+        self.monitors.remove(name);
+        self.saved["hosts"].as_object_mut().unwrap().remove(name);
+        self.saved["stopped"][name] = json!(true);
         self.actual_size = false;
-        self.save(cfg)
+        self.local_restriction = true;
+        self.save(self.saved.clone())
     }
     fn status_bar(&self) -> Value {
         let monitor = self.monitors.get(&self.selected);
@@ -533,7 +583,7 @@ impl Settings {
                 .iter()
                 .any(|k| self.draft[*k].as_str().unwrap_or("") != saved[*k].as_str().unwrap_or(""));
         let (label, tone, message) = if stopped {
-            ("Stopped", "neutral", "Choose Save & monitor to resume.")
+            ("Stopped", "neutral", "Save this host to resume monitoring.")
         } else if self.saved["hosts"]
             .get(&self.selected)
             .is_some_and(|cfg| !sampler::matches(&self.draft, cfg))
@@ -542,6 +592,14 @@ impl Settings {
                 "Review",
                 "warning",
                 "Connection changed. Verify the address and username before saving.",
+            )
+        } else if !self.roots.contains(&self.selected) && monitor.is_none() {
+            ("Route blocked", "warning", ROUTE_WARNING)
+        } else if !self.approved() {
+            (
+                "Approval needed",
+                "warning",
+                "Allow only if a separate direct SSH login is permitted.",
             )
         } else {
             match monitor.map(|m| m.health).unwrap_or(Health::Waiting) {
@@ -556,6 +614,11 @@ impl Settings {
                     "Show the SSH terminal to start monitoring.",
                 ),
                 Health::Blocked => ("Route blocked", "warning", ROUTE_WARNING),
+                Health::Invalid => (
+                    "No data",
+                    "warning",
+                    "No usable Linux counters. Check /proc and retry.",
+                ),
                 Health::Unavailable => (
                     "No data",
                     "warning",
@@ -584,8 +647,12 @@ impl Settings {
             );
         }
         items.push(json!({"kind":"spacer"}));
-        if monitor.is_some_and(|m| matches!(m.health, Health::Unavailable | Health::Blocked))
-            && !stopped
+        if monitor.is_some_and(|m| {
+            matches!(
+                m.health,
+                Health::Unavailable | Health::Invalid | Health::Blocked
+            )
+        }) && !stopped
         {
             items.push(json!({"kind":"button","id":"retry","label":"Retry","value":self.selected,
                 "icon":"refresh-cw","variant":"outline","size":"small","disabled":self.pending.is_some()}));
@@ -593,7 +660,7 @@ impl Settings {
         if self.automatic() {
             items.push(json!({
                 "kind":"button","id":"stopAuto","value":self.selected,"label":"Stop",
-                "variant":"outline","size":"small","icon":"square","disabled":self.scan.is_some() || self.pending.is_some()
+                "variant":"outline","size":"small","icon":"square"
             }));
         }
         json!({"kind":"toolbar","gap":"normal","children":items})
@@ -653,7 +720,7 @@ impl Settings {
         });
         connection["children"].as_array_mut().unwrap().push(json!({
             "kind":"markdown",
-            "text":"Automatic monitoring opens a separate direct SSH login, even after switching tabs. Stop ends monitoring. Jump hosts and proxies are unsupported."
+            "text":"Direct SSH opens a separate login and keeps sampling in background tabs. OxideTerm may hide proxy settings. Only allow this host if direct access is permitted."
         }));
         if builtin {
             connection["children"].as_array_mut().unwrap().push(json!({
@@ -669,12 +736,13 @@ impl Settings {
         if live_disks.is_none() || self.scan.is_some() {
             actions.push(
                 json!({"kind":"button","id":"scan","label":"Load disks","variant":"outline",
-                "icon":"refresh-cw","size":"small","disabled":busy || !self.roots.contains(&self.selected) || self.monitors.get(&self.selected).is_some_and(|m|m.health == Health::Blocked),"loading":self.scan.is_some()}),
+                "icon":"refresh-cw","size":"small","disabled":busy || !self.approved() || !self.roots.contains(&self.selected) || self.monitors.get(&self.selected).is_some_and(|m|m.health == Health::Blocked),"loading":self.scan.is_some()}),
             );
         }
         actions.push(
-            json!({"kind":"button","id":"save","label":"Save & monitor","size":"small",
-            "disabled":busy,"loading":self.pending.is_some()}),
+            json!({"kind":"button","id":"save","label":if self.approved() {"Save & monitor"} else {"Allow direct SSH & save"},"size":"small",
+            "value":self.selection_seq.to_string(),
+            "disabled":busy || !self.roots.contains(&self.selected),"loading":self.pending.is_some()}),
         );
         let disk_label = match live_disks.map(|m| m.mounts.len()) {
             Some(n) if n > 1 => format!("Disk · {n} mounts"),
@@ -739,7 +807,7 @@ impl Settings {
                     readout(&format!("mount-{i}"), "hard-drive", mount)
                 ]},
                 {"kind":"button","id":format!("remove-{i}"),"value":name,"label":"Stop",
-                    "variant":"outline","size":"small","icon":"square","disabled":self.pending.is_some()}
+                    "variant":"outline","size":"small","icon":"square"}
             ]}));
         }
         if pages > 1 {
@@ -764,6 +832,17 @@ impl Settings {
             controls.push(self.editor());
         }
         if self.ready {
+            if self.local_restriction && self.pending.is_none() {
+                controls.push(json!({"kind":"row","children":[
+                    {"kind":"readout","id":"localOnly","text":"Stopped locally. After restart, monitoring may resume. Retry saving."},
+                    {"kind":"button","id":"retrySave","label":"Retry save","size":"small","variant":"outline"}
+                ]}));
+            }
+            controls.push(json!({"kind":"card","label":"Automatic monitoring","children":[
+                {"kind":"checkbox","id":"autoDirect","label":"Allow automatic direct SSH for all eligible hosts",
+                "value":self.saved["autoDirect"]==true,"disabled":self.pending.is_some()},
+                {"kind":"markdown","text":"Off by default. Turn on only if every host allows direct access without a proxy. Stopped hosts stay off. Turning this off keeps individual approvals."}
+            ]}));
             controls.push(self.appearance());
             if self.hosts.is_empty() && cfg!(windows) {
                 controls.push(self.preview_button());
@@ -786,6 +865,8 @@ impl Settings {
     }
     fn save(&mut self, cfg: Value) -> io::Result<()> {
         self.verify = 0;
+        self.write_seq += 1;
+        self.deadline = Some(Instant::now() + Duration::from_secs(12));
         self.notice = if self.needs_session_events() {
             "Return to the terminal to finish saving."
         } else {
@@ -793,7 +874,7 @@ impl Settings {
         }
         .into();
         request(
-            "write-glass",
+            &format!("write-glass-{}", self.write_seq),
             "storage",
             "set",
             json!({"key":KEY,"value":cfg}),
@@ -801,7 +882,17 @@ impl Settings {
         self.pending = Some(cfg);
         Ok(())
     }
-    pub fn event(&mut self, event: &Value) -> io::Result<()> {
+    #[cfg(test)]
+    fn event(&mut self, event: &Value) -> io::Result<()> {
+        self.handle_event(event, &Shared::default(), &mut sampler::Workers::default())
+    }
+
+    pub fn handle_event(
+        &mut self,
+        event: &Value,
+        shared: &Shared,
+        workers: &mut sampler::Workers,
+    ) -> io::Result<()> {
         if event["name"] != "ui.event" {
             return Ok(());
         }
@@ -817,7 +908,7 @@ impl Settings {
         if p["surfaceKind"] != "tab"
             || p["surfaceId"] != TAB
             || !self.ready
-            || self.pending.is_some()
+            || (self.pending.is_some() && id != "stopAuto" && !id.starts_with("remove-"))
         {
             return Ok(());
         }
@@ -826,9 +917,34 @@ impl Settings {
             self.notice.clear();
         }
         match (p["type"].as_str().unwrap_or(""), id) {
-            ("click", "retry") if value == self.selected => {
+            ("click", "retrySave") if self.local_restriction => self.save(self.saved.clone())?,
+            ("change", "autoDirect") if p["value"].is_boolean() => {
+                let mut cfg = self.saved.clone();
+                cfg["autoDirect"] = p["value"].clone();
+                if p["value"] == false {
+                    self.scan = None;
+                    self.saved = cfg.clone();
+                    self.local_restriction = true;
+                    let names: Vec<_> = shared.lock().unwrap().targets.keys().cloned().collect();
+                    for name in names {
+                        if !self
+                            .hosts
+                            .get(&name)
+                            .is_some_and(|node| sampler::approved(&cfg, &name, node))
+                        {
+                            workers.stop(shared, &name);
+                            self.monitors.remove(&name);
+                        }
+                    }
+                }
+                self.save(cfg)?;
+            }
+            ("click", "retry") if value == self.selected && self.approved() => {
                 if let Some(m) = self.monitors.get_mut(value)
-                    && matches!(m.health, Health::Unavailable | Health::Blocked)
+                    && matches!(
+                        m.health,
+                        Health::Unavailable | Health::Invalid | Health::Blocked
+                    )
                     && self.saved["stopped"].get(value).is_none()
                 {
                     self.retry = Some(m.key.clone());
@@ -880,7 +996,8 @@ impl Settings {
                 return Ok(());
             }
             ("click", "scan") if self.draft.is_object() && self.scan.is_none() => {
-                let scan = if self.roots.contains(&self.selected)
+                let scan = if self.approved()
+                    && self.roots.contains(&self.selected)
                     && self
                         .hosts
                         .get(&self.selected)
@@ -905,7 +1022,10 @@ impl Settings {
                 .into();
             }
             ("click", "save")
-                if self.draft.is_object() && !self.selected.is_empty() && self.scan.is_none() =>
+                if self.draft.is_object()
+                    && self.roots.contains(&self.selected)
+                    && self.scan.is_none()
+                    && value == self.selection_seq.to_string() =>
             {
                 if Self::full(&self.saved, &self.selected) {
                     self.notice =
@@ -917,16 +1037,20 @@ impl Settings {
                     stopped.remove(&self.selected);
                 }
                 cfg["hosts"][&self.selected] = self.draft.clone();
+                if self.saved["autoDirect"] != true
+                    || self.saved["hosts"][&self.selected]["allowDirect"] == true
+                        && sampler::matches(&self.draft, &self.saved["hosts"][&self.selected])
+                {
+                    cfg["hosts"][&self.selected]["allowDirect"] = json!(true);
+                }
                 cfg["opacity"] = json!(self.opacity);
                 self.actual_size = false;
                 self.save(cfg)?;
             }
             ("click", "prev") => self.page = self.page.saturating_sub(1),
             ("click", "next") => self.page += 1,
-            ("click", "stopAuto")
-                if self.automatic() && value == self.selected && self.scan.is_none() =>
-            {
-                self.stop(value)?;
+            ("click", "stopAuto") if self.automatic() && value == self.selected => {
+                self.stop(value, shared, workers)?;
             }
             ("click", remove) if remove.starts_with("remove-") => {
                 if let Some(index) = remove[7..].parse::<usize>().ok()
@@ -934,7 +1058,7 @@ impl Settings {
                     // A stale click must not remove a different host after a list change.
                     && map.keys().nth(index).is_some_and(|name| name == value)
                 {
-                    self.stop(value)?;
+                    self.stop(value, shared, workers)?;
                 }
             }
             _ => return Ok(()),
@@ -981,7 +1105,7 @@ mod tests {
             .remember("[example]:22", default);
         ui.sync_controls(&shared).unwrap();
         assert_eq!(ui.pending.as_ref(), Some(&first));
-        ui.response("verify-0", &json!({"status":"ok","value":first}))
+        ui.response("verify-1-0", &json!({"status":"ok","value":first}))
             .unwrap();
         ui.sync_controls(&shared).unwrap();
         assert_eq!(ui.pending.as_ref().unwrap()["placements"], json!([]));
@@ -1006,7 +1130,7 @@ mod tests {
         let saved = json!({"hosts":{"lab":endpoint}});
         s.response("load-glass", &json!({"status":"ok","value":saved}))
             .unwrap();
-        let tree = json!([{"label":"lab","id":"n","connectionId":"c","connectionState":"active",
+        let tree = json!([{"label":"lab","id":"n","connectionId":"c","connectionState":"active","parentId":null,
             "host":"localhost","port":22,"username":"dev","terminalIds":["1"]}]);
         s.refresh(&tree).unwrap();
         change(&mut s, "pollSeconds", "60");
@@ -1063,7 +1187,7 @@ mod tests {
 
     #[test]
     fn builtin_ssh_defaults_on_and_honors_a_saved_opt_out() {
-        let node = json!({"label":"lab","id":"n","connectionId":"c","connectionState":"active",
+        let node = json!({"label":"lab","id":"n","connectionId":"c","connectionState":"active","parentId":null,
             "host":"localhost","port":22,"username":"dev","terminalIds":["1"],"builtInSsh":false});
         let mut s = Settings::default();
         s.response("load-glass", &json!({"status":"ok","value":null}))
@@ -1085,12 +1209,12 @@ mod tests {
         assert!(sampler::prefer_builtin(&s.saved["hosts"]["lab"]));
         s.event(
             &json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,
-            "type":"click","controlId":"save"}}),
+            "type":"click","controlId":"save","value":s.selection_seq.to_string()}}),
         )
         .unwrap();
         let write = s.pending.clone().unwrap();
         assert!(sampler::prefer_builtin(&s.saved["hosts"]["lab"]));
-        s.response("verify-0", &json!({"status":"ok","value":write}))
+        s.response("verify-1-0", &json!({"status":"ok","value":write}))
             .unwrap();
         assert!(!sampler::prefer_builtin(&s.saved["hosts"]["lab"]));
     }
@@ -1098,7 +1222,7 @@ mod tests {
     #[test]
     fn details_preview_uses_draft_and_saves_only_the_selected_host() {
         let a = json!({"label":"alpha","id":"1","host":"localhost","port":22,"username":"dev",
-            "terminalIds":["t"],"connectionId":"conn","connectionState":"active"});
+            "terminalIds":["t"],"connectionId":"conn","connectionState":"active","parentId":null});
         let mut b = a.clone();
         b["label"] = json!("beta");
         b["id"] = json!("2");
@@ -1145,11 +1269,11 @@ mod tests {
         s.event(&json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,"type":"click","controlId":"preview"}})).unwrap();
         assert!(s.actual_size);
         assert_eq!(s.saved, saved);
-        s.event(&json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,"type":"click","controlId":"save"}})).unwrap();
+        s.event(&json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,"type":"click","controlId":"save","value":s.selection_seq.to_string()}})).unwrap();
         assert!(!s.actual_size);
         let write = s.pending.clone().unwrap();
         assert_eq!(write["hosts"]["alpha"], saved["hosts"]["alpha"]);
-        s.response("verify-0", &json!({"status":"ok","value":write}))
+        s.response("verify-1-0", &json!({"status":"ok","value":write}))
             .unwrap();
         change(&mut s, "host", "alpha");
         assert!(s.preview().fields.example().rows.is_empty());
@@ -1165,7 +1289,7 @@ mod tests {
     fn polling_is_validated_saved_and_reloaded_per_host() {
         let mut s = Settings::default();
         let a = json!({"label":"a","id":"1","host":"localhost","port":22,"username":"dev",
-            "terminalIds":["t"],"connectionId":"conn","connectionState":"active"});
+            "terminalIds":["t"],"connectionId":"conn","connectionState":"active","parentId":null});
         let mut b = a.clone();
         b["label"] = json!("b");
         b["id"] = json!("2");
@@ -1191,12 +1315,12 @@ mod tests {
         change(&mut s, "host", "a");
         assert_eq!(poll(&s)["value"], "3");
         change(&mut s, "pollSeconds", "2");
-        s.event(&json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,"type":"click","controlId":"save"}})).unwrap();
+        s.event(&json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,"type":"click","controlId":"save","value":s.selection_seq.to_string()}})).unwrap();
         assert_eq!(s.saved, saved);
         let write = s.pending.clone().unwrap();
         assert_eq!(write["hosts"]["a"]["pollSeconds"], 2);
         assert_eq!(write["hosts"]["b"], saved["hosts"]["b"]);
-        s.response("verify-0", &json!({"status":"ok","value":write}))
+        s.response("verify-1-0", &json!({"status":"ok","value":write}))
             .unwrap();
         let mut restored = Settings::default();
         restored
@@ -1261,7 +1385,7 @@ mod tests {
         let saved = s.pending.clone().unwrap();
         assert!(saved["hosts"].get(name).is_none());
         assert_eq!(saved["hosts"]["node00"]["mount"], path);
-        s.response("verify-0", &json!({"status":"ok","value":saved}))
+        s.response("verify-1-0", &json!({"status":"ok","value":saved}))
             .unwrap();
         assert_eq!(s.page, 0);
     }
@@ -1269,7 +1393,7 @@ mod tests {
     #[test]
     fn profiles_follow_endpoints_and_isolate_drafts() {
         let mut s = Settings::default();
-        let node = json!({"label":"a","id":"1","host":"localhost","port":22,"username":"dev","terminalIds":["t"],"connectionId":"conn","connectionState":"active"});
+        let node = json!({"label":"a","id":"1","host":"localhost","port":22,"username":"dev","terminalIds":["t"],"connectionId":"conn","connectionState":"active","parentId":null});
         let mut second = node.clone();
         second["label"] = json!("b");
         second["id"] = json!("2");
@@ -1328,7 +1452,7 @@ mod tests {
         assert_eq!(written["hosts"]["beta"]["mount"], "/data");
         assert_eq!(written["hosts"]["alpha"]["mount"], "/");
         assert_eq!(s.saved["hosts"]["beta"]["mount"], "/");
-        s.response("verify-0", &json!({"status":"ok","value":written}))
+        s.response("verify-1-0", &json!({"status":"ok","value":written}))
             .unwrap();
         s.sync_controls(&shared).unwrap();
         assert_eq!(s.saved, written);
@@ -1337,7 +1461,7 @@ mod tests {
 
     #[test]
     fn stop_persists_for_both_automatic_and_saved_profiles_until_resumed() {
-        let node = json!({"label":"lab","id":"n","connectionId":"c","connectionState":"active",
+        let node = json!({"label":"lab","id":"n","connectionId":"c","connectionState":"active","parentId":null,
             "host":"localhost","port":22,"username":"dev","terminalIds":["1"]});
         let tree = json!([node]);
         let load = |saved: Value| {
@@ -1354,7 +1478,7 @@ mod tests {
             )
             .unwrap();
         };
-        let mut s = load(Value::Null);
+        let mut s = load(json!({"autoDirect":true,"hosts":{},"opacity":65}));
         assert!(s.automatic() && s.pending.is_none());
         assert_eq!(s.draft["mount"], "/");
         assert_eq!(s.opacity, 65);
@@ -1372,7 +1496,8 @@ mod tests {
         let mut stopped = load(s.pending.unwrap());
         assert_eq!(stopped.saved["stopped"]["lab"], true);
         assert!(!stopped.automatic());
-        click(&mut stopped, "save", "");
+        let token = stopped.selection_seq.to_string();
+        click(&mut stopped, "save", &token);
         let mut resumed = load(stopped.pending.unwrap());
         assert!(resumed.saved["stopped"].get("lab").is_none());
         assert_eq!(resumed.saved["hosts"]["lab"]["host"], "localhost");
@@ -1385,11 +1510,14 @@ mod tests {
 
     #[test]
     fn automatic_disk_choice_persists_only_the_endpoint_and_mount() {
-        let tree = json!([{"label":"lab","id":"n","connectionId":"c","connectionState":"active",
+        let tree = json!([{"label":"lab","id":"n","connectionId":"c","connectionState":"active","parentId":null,
             "host":"localhost","port":2222,"username":"dev","terminalIds":["1"]}]);
         let mut s = Settings::default();
-        s.response("load-glass", &json!({"status":"ok","value":null}))
-            .unwrap();
+        s.response(
+            "load-glass",
+            &json!({"status":"ok","value":{"autoDirect":true,"hosts":{}}}),
+        )
+        .unwrap();
         s.refresh(&tree).unwrap();
         change(&mut s, "pollSeconds", "60");
         let shared = Shared::default();
@@ -1425,9 +1553,12 @@ mod tests {
     #[test]
     fn live_mounts_and_feedback_follow_only_the_selected_host() {
         let mut s = Settings::default();
-        s.response("load-glass", &json!({"status":"ok","value":null}))
-            .unwrap();
-        let node = json!({"label":"lab","id":"n","connectionId":"c","connectionState":"active",
+        s.response(
+            "load-glass",
+            &json!({"status":"ok","value":{"autoDirect":true,"hosts":{}}}),
+        )
+        .unwrap();
+        let node = json!({"label":"lab","id":"n","connectionId":"c","connectionState":"active","parentId":null,
             "host":"localhost","port":2222,"username":"dev","terminalIds":["1"]});
         let mut other = node.clone();
         other["label"] = json!("other");
@@ -1475,8 +1606,11 @@ mod tests {
     #[test]
     fn jump_host_cannot_scan_disks_even_with_a_direct_ui_event() {
         let mut s = Settings::default();
-        s.response("load-glass", &json!({"status":"ok","value":null}))
-            .unwrap();
+        s.response(
+            "load-glass",
+            &json!({"status":"ok","value":{"autoDirect":true,"hosts":{}}}),
+        )
+        .unwrap();
         let tree = json!([{"label":"lab","id":"n","connectionId":"c","connectionState":"active",
             "host":"lab.invalid","port":22,"username":"dev","terminalIds":["1"],"parentId":"gateway"}]);
         let shared = Shared::default();
@@ -1493,16 +1627,51 @@ mod tests {
     }
 
     #[test]
+    fn approval_is_endpoint_bound_and_scan_cannot_bypass_it() {
+        let mut ui = Settings::default();
+        let mut tree = json!([{"label":"lab","id":"n","connectionId":"c","connectionState":"active",
+            "host":"lab.invalid","port":22,"username":"dev","terminalIds":["1"],"parentId":null}]);
+        ui.response("load-glass", &json!({"status":"ok","value":null}))
+            .unwrap();
+        ui.refresh(&tree).unwrap();
+        let click = |id: &str, token: u64| {
+            json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,
+            "type":"click","controlId":id,"value":token.to_string()}})
+        };
+        ui.event(&click("scan", 0)).unwrap();
+        assert!(ui.scan.is_none() && !ui.approved());
+        let stale = ui.selection_seq;
+        tree[0]["port"] = json!(2222);
+        ui.refresh(&tree).unwrap();
+        ui.event(&click("save", stale)).unwrap();
+        assert!(ui.pending.is_none());
+        for i in 1..=2 {
+            ui.event(&click("save", ui.selection_seq)).unwrap();
+            let saved = ui.pending.clone().unwrap();
+            assert_eq!(saved["hosts"]["lab"]["allowDirect"], true);
+            ui.response(
+                &format!("verify-{i}-0"),
+                &json!({"status":"ok","value":saved}),
+            )
+            .unwrap();
+            assert!(ui.approved());
+        }
+        tree[0]["username"] = json!("new");
+        ui.refresh(&tree).unwrap();
+        assert!(!ui.approved());
+    }
+
+    #[test]
     fn save_requires_matching_readback() {
         let mut s = Settings::default();
         let cfg = json!({"hosts":{},"opacity":45});
         s.save(cfg.clone()).unwrap();
         s.refresh(&json!([])).unwrap();
-        s.response("verify-1", &json!({"status":"ok","value":null}))
+        s.response("verify-1-1", &json!({"status":"ok","value":null}))
             .unwrap();
         assert!(s.saved.is_null());
         s.refresh(&json!([])).unwrap();
-        s.response("verify-2", &json!({"status":"ok","value":cfg}))
+        s.response("verify-1-2", &json!({"status":"ok","value":cfg}))
             .unwrap();
         assert_eq!(s.saved, cfg);
         assert!(s.pending.is_none());
