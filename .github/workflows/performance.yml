@@ -1,0 +1,35 @@
+name: Eight SSH monitors
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/performance.yml
+      - overlay/tools/benchmark_windows.py
+      - overlay/tools/Measure-SshGlass.ps1
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: overlay
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --release --locked --features frame-metrics
+          python -m pip install 'asyncssh>=2.21,<3'
+      - run: python -u tools/benchmark_windows.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-measurements
+          path: overlay/measurements.json
