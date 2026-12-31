@@ -7,8 +7,8 @@ const source = html.match(/<script id="converter">([\s\S]*?)<\/script>/)[1];
 const migrate = runInNewContext(source + '\nmigrate');
 const oldId = 'io.github.oxide-hud';
 const newId = JSON.parse(readFileSync(new URL('../overlay/plugin.json', import.meta.url))).id;
-const profile = { hosts: { '主機': { mount: '/data', pollSeconds: 15 } }, opacity: 70,
-                  stopped: { lab: true }, placements: [{ left: 7 }] };
+const profile = { hosts: { '主機': { host: 'localhost', port: 22, username: 'demo', mount: '/data', pollSeconds: 15 } }, opacity: 70,
+                  stopped: { lab: true }, placements: [['[localhost]:22', 282, 7, 0]] };
 const config = {
   version: 1,
   plugins: { [oldId]: { enabled: false, approvedCapabilities: ['ui.write'] } },
@@ -77,3 +77,24 @@ const oldConsent = modified(c => {
 const fresh = JSON.parse(migrate(oldConsent));
 assert.deepEqual(fresh.storage[newId].glassProfiles, profile);
 assert.deepEqual(fresh.storage[oldId], JSON.parse(oldConsent).storage[oldId]);
+
+for (const change of [
+  p => p.hosts.lab = {},
+  p => delete p.hosts['主機'].username,
+  p => p.hosts['主機'].host = '-host',
+  p => p.hosts['主機'].port = 65536,
+  p => p.hosts['主機'].port = '22',
+  p => p.hosts['主機'].mount = [],
+  p => p.hosts['主機'].mount = '/' + '路'.repeat(80),
+  p => p.hosts['主機'].mount = 'relative',
+  p => p.hosts['主機'].pollSeconds = 12,
+  p => p.placements = [['localhost', 999, 7, 0]],
+]) assert.throws(() => migrate(modified(c => change(c.storage[oldId].glassProfiles))), /invalid/);
+const full = structuredClone(config);
+const bucket = full.storage[oldId];
+bucket.glassProfiles.notes = '字💾';
+const remaining = 256 * 1024 - Buffer.byteLength(JSON.stringify(bucket));
+bucket.glassProfiles.notes += 'z'.repeat(remaining);
+assert.ok(migrate(JSON.stringify(full)));
+bucket.glassProfiles.notes += 'x';
+assert.throws(() => migrate(JSON.stringify(full)), /oversize/);

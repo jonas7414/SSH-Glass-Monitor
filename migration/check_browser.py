@@ -1,5 +1,6 @@
 """Check the offline file and copy in a clean Windows browser with synthetic preferences."""
 
+import copy
 import json
 from pathlib import Path
 
@@ -18,7 +19,8 @@ config = {
     "storage": {
         old: {
             "glassProfiles": {
-                "hosts": {"中文": {"pollSeconds": 3, "mount": "/home"}},
+                "hosts": {"中文": {"host": "localhost", "username": "demo", "port": 22,
+                                 "pollSeconds": 3, "mount": "/home"}},
                 "stopped": {"lab": True},
                 "opacity": 75,
                 "placements": [],
@@ -67,6 +69,14 @@ with sync_playwright() as pw:
     for invalid in [dict(plugins=[]), dict(settings=[]), dict(plugins={"other": {"enabled": "no"}})]:
         assert "Unsupported" in choose({**config, **invalid})
         assert not page.locator("#save").is_visible()
+    for host in ({}, dict(config["storage"][old]["glassProfiles"]["hosts"]["中文"], mount=[])):
+        broken = copy.deepcopy(config)
+        broken["storage"][old]["glassProfiles"]["hosts"]["中文"] = host
+        assert "Unsupported" in choose(broken) and not page.locator("#save").is_visible()
+    oversized = copy.deepcopy(config)
+    oversized["storage"][old]["glassProfiles"]["notes"] = "字" * 90000
+    assert "256 KiB" in choose(oversized) and not page.locator("#save").is_visible()
+    print("::notice title=Migration::Edge rejected invalid endpoints, non-string mounts and oversized UTF-8 data.")
     config["plugins"][old]["enabled"] = True
     assert "Disable the old" in choose(config)
     assert all(url.startswith(("file:", "blob:")) for url in requests)

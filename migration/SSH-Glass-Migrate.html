@@ -122,6 +122,35 @@ function inspect(text) {
   return { data, storageStart };
 }
 
+// Match the byte limits of OxideTerm storage and the Rust profile reader.
+// inspect() has already rejected unpaired UTF-16 surrogates.
+function fits(text, limit) {
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    limit -= cp < 128 ? 1 : cp < 2048 ? 2 : cp < 65536 ? 3 : 4;
+    if (limit < 0) return false;
+  }
+  return true;
+}
+function integer(n, min, max) {
+  return Number.isInteger(n) && n >= min && n <= max;
+}
+function validHost(host) {
+  const endpoint = s => typeof s === 'string' && /^[a-zA-Z0-9._:][a-zA-Z0-9._:-]*$/.test(s);
+  return endpoint(host.host) && endpoint(host.username) && integer(host.port, 1, 65535) &&
+    (!('mount' in host) || (typeof host.mount === 'string' && host.mount.startsWith('/') &&
+      !/[\x00-\x1f\x7f-\x9f]/.test(host.mount) && fits(host.mount, 240))) &&
+    (!('pollSeconds' in host) || [1,2,3,5,10,15,30,60].includes(host.pollSeconds)) &&
+    ['knownHostsFile','identityFile'].every(k => !(k in host) || typeof host[k] === 'string') &&
+    ['builtInSsh','showUptime','showLoad','showUsers','showCpuTop','showRamTop']
+      .every(k => !(k in host) || typeof host[k] === 'boolean');
+}
+function validLayout(row) {
+  return Array.isArray(row) && row.length === 4 && typeof row[0] === 'string' && row[0] &&
+    fits(row[0], 512) && integer(row[1], 212, 508) &&
+    integer(row[2], 0, 10000) && integer(row[3], 0, 10000);
+}
+
 function migrate(text) {
   const prev = 'io.github.oxide-hud', next = 'io.github.ssh-glass-monitor';
   const { data, storageStart: pos } = inspect(text);
@@ -130,16 +159,22 @@ function migrate(text) {
   const profiles = data.storage[prev]?.glassProfiles;
   if (!profiles) throw Error('missing');
   const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
-  if (!object(profiles.hosts) || !Object.values(profiles.hosts).every(object) ||
+  if (!fits(JSON.stringify(data.storage[prev]), 256 * 1024)) throw Error('oversize');
+  if (!object(profiles.hosts) || Object.keys(profiles.hosts).length > 100 ||
+      !Object.values(profiles.hosts).every(h => object(h) && validHost(h)) ||
+      ('opacity' in profiles && !integer(profiles.opacity, 10, 100)) ||
       ('stopped' in profiles && (!object(profiles.stopped) ||
        !Object.values(profiles.stopped).every(v => typeof v === 'boolean'))) ||
-      ('placements' in profiles && !Array.isArray(profiles.placements))) throw Error('invalid');
+      ('placements' in profiles && (!Array.isArray(profiles.placements) ||
+       profiles.placements.length > 100 || !profiles.placements.every(validLayout)))) throw Error('invalid');
 
   // Old settings never constitute authorization for a separate direct login.
   const preferences = JSON.parse(JSON.stringify(profiles));
   delete preferences.autoDirect;
+  delete preferences.stopRevision;
   for (const host of Object.values(preferences.hosts)) delete host.allowDirect;
   const bucket = JSON.stringify({glassProfiles: preferences});
+  if (!fits(bucket, 256 * 1024)) throw Error('oversize');
   const copy = text.slice(0, pos) + '"' + next + '":' + bucket + ',' + text.slice(pos);
   const { data: check } = inspect(copy);
   if (JSON.stringify(check.storage[next]) !== bucket) throw Error('invalid');
@@ -150,6 +185,7 @@ function migrate(text) {
 </script>
 <script>
 const messages = {
+  oversize:['SSH Glass data exceeds 256 KiB. Keep the backup and reduce the old settings first.', 'SSH Glass 資料超過 256 KiB。請保留備份並先縮減舊版設定。'],
   invalid:['Unsupported file. No copy was created.', '無法辨識這份檔案，未產生副本。'],
   exists:['New ID already has storage. Nothing was overwritten.', '新 ID 已有儲存資料，未覆寫。'],
   enabled:['Disable the old plugin, exit OxideTerm and reopen the file.', '請停用舊版並退出 OxideTerm，再重新選取檔案。'],
