@@ -39,17 +39,32 @@ impl Access {
 #[derive(Default)]
 pub struct Workers {
     live: HashMap<Key, Worker>,
-    // An unconfigured host with no usable OpenSSH key must not be retried
+    // An unconfigured host with no usable SSH key must not be retried
     // on every tree refresh. A new connection or explicit save can try again.
     unconfirmed: HashSet<Key>,
+    // Compatibility decisions are scoped to this connection and its transport
+    // settings. Never persist a fallback or share it between SSH sessions.
+    fallback: HashMap<Key, Value>,
     runtime: Option<Runtime>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    BuiltIn,
+    OpenSsh,
+    Fallback,
+}
+
+enum Progress {
+    Sample,
+    NeedsOpenSsh,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Health {
     Waiting,
     Starting,
-    Live,
+    Live(Backend),
     Unavailable,
 }
 
@@ -65,17 +80,21 @@ impl Workers {
         if w.exited {
             return Health::Unavailable;
         }
+        if !w.confirmed {
+            return Health::Starting;
+        }
         match series.and_then(|s| s.points.back()) {
-            Some(p) if p.time.elapsed() <= p.poll.stale_after() => Health::Live,
+            Some(p) if p.time.elapsed() <= p.poll.stale_after() => Health::Live(w.backend),
             Some(_) => Health::Unavailable,
             None => Health::Starting,
         }
     }
 
     // A manual retry still has to pass the ordinary visibility, endpoint
-    // and OpenSSH checks on the next tree update.
+    // and SSH checks on the next tree update.
     pub fn retry(&mut self, key: &Key) {
         self.unconfirmed.remove(key);
+        self.fallback.remove(key);
         self.live.remove(key);
     }
 }
@@ -99,12 +118,14 @@ impl Drop for Owner {
 
 struct Worker {
     _owner: Owner,
+    backend: Backend,
     config: Value,
     sampling: Sampling,
     changes: Arc<UnboundedSender<Update>>,
     last: Instant,
+    confirmed: bool,
     exited: bool,
-    heartbeats: mpsc::Receiver<()>,
+    heartbeats: mpsc::Receiver<Progress>,
 }
 pub(super) fn matches(node: &Value, cfg: &Value) -> bool {
     ["host", "username"].iter().all(|&k| {
@@ -143,6 +164,7 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
     let Workers {
         live: workers,
         unconfirmed,
+        fallback,
         runtime,
     } = pool;
     let mut targets = resolve(tree);
@@ -169,6 +191,9 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
         let fields = transport.as_object_mut().unwrap();
         fields.remove("mount");
         fields.remove("pollSeconds");
+        if fields.get("builtInSsh") == Some(&Value::Bool(true)) {
+            fields.remove("builtInSsh");
+        }
         for (id, _) in details::OPTIONS.into_iter().chain(processes::OPTIONS) {
             fields.remove(id);
         }
@@ -191,6 +216,7 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
     }
     // Visibility gates new logins, including retries. Keep an existing sampler
     // across tab switches and splits while the configured connection stays active.
+    fallback.retain(|key, previous| configs.get(key).is_some_and(|(cfg, _, _)| cfg == previous));
     workers.retain(|key, w| {
         let Some((transport, sampling, _)) = configs.get(key) else {
             return false;
@@ -198,16 +224,17 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
         if transport != &w.config {
             return false;
         }
-        if *sampling != w.sampling {
-            if w.changes.send(Update::Configure(*sampling)).is_err() {
+        match w.heartbeats.try_recv() {
+            Ok(Progress::NeedsOpenSsh) => {
+                // Replace the failed attempt through the normal visibility gate
+                // below. An automatic profile gets exactly one fallback attempt.
+                fallback.insert(key.clone(), transport.clone());
+                unconfirmed.remove(key);
                 return false;
             }
-            w.sampling = *sampling;
-            w.last = Instant::now();
-        }
-        match w.heartbeats.try_recv() {
-            Ok(()) => {
+            Ok(Progress::Sample) => {
                 unconfirmed.remove(key);
+                w.confirmed = true;
                 w.last = Instant::now();
             }
             Err(mpsc::TryRecvError::Disconnected) => w.exited = true,
@@ -216,6 +243,13 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
         if unconfirmed.contains(key) && w.exited {
             // Reap a failed initial login promptly. Only a saved profile retries.
             return false;
+        }
+        if *sampling != w.sampling {
+            if w.changes.send(Update::Configure(*sampling)).is_err() {
+                return false;
+            }
+            w.sampling = *sampling;
+            w.last = Instant::now();
         }
         w.last.elapsed() < w.sampling.poll.worker_timeout()
     });
@@ -231,7 +265,15 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
         // Reserve a history only for an actual sampler. Inactive profiles
         // can be present in a large session tree without a single reading.
         shared.lock().unwrap().stats.entry(key.clone()).or_default();
-        if let Ok(w) = spawn(runtime, shared.clone(), key.clone(), transport, sampling) {
+        let backend = Backend::select(&transport, fallback.contains_key(&key));
+        if let Ok(w) = spawn(
+            runtime,
+            shared.clone(),
+            key.clone(),
+            transport,
+            sampling,
+            backend,
+        ) {
             workers.insert(key, w);
         }
     }
@@ -340,8 +382,20 @@ fn reused_response_buffer_drops_previous_disk_login_and_process_rows() {
         });
 }
 
-pub fn built_in(cfg: &Value) -> bool {
-    cfg["builtInSsh"].as_bool() == Some(true)
+pub fn prefer_builtin(cfg: &Value) -> bool {
+    cfg["builtInSsh"].as_bool().unwrap_or(true)
+}
+
+impl Backend {
+    fn select(cfg: &Value, fallback: bool) -> Self {
+        if !prefer_builtin(cfg) {
+            Self::OpenSsh
+        } else if fallback {
+            Self::Fallback
+        } else {
+            Self::BuiltIn
+        }
+    }
 }
 
 fn spawn(
@@ -350,11 +404,12 @@ fn spawn(
     key: Key,
     cfg: Value,
     sampling: Sampling,
+    backend: Backend,
 ) -> io::Result<Worker> {
     let (changes, updates) = tokio::sync::mpsc::unbounded_channel();
     let (tx, rx) = mpsc::sync_channel(1);
     let script = include_str!("sample.sh").replace("\r\n", "\n");
-    let owner = if built_in(&cfg) {
+    let owner = if backend == Backend::BuiltIn {
         // One event loop for every built-in monitor, even across different hosts.
         if runtime.is_none() {
             *runtime = Some(
@@ -368,11 +423,15 @@ fn spawn(
         }
         let profile = cfg.clone();
         Owner::BuiltIn(runtime.as_ref().unwrap().spawn(async move {
-            let Ok(Some((_session, channel))) =
-                timeout(Duration::from_secs(12), builtin::connect(&profile, &script)).await
-            else {
-                return;
-            };
+            let (_session, channel) =
+                match timeout(Duration::from_secs(12), builtin::connect(&profile, &script)).await {
+                    Ok(Ok(connected)) => connected,
+                    Ok(Err(builtin::Failure::Unsupported)) => {
+                        let _ = tx.try_send(Progress::NeedsOpenSsh);
+                        return;
+                    }
+                    Ok(Err(builtin::Failure::Stop)) | Err(_) => return,
+                };
             let mut socket = tokio::io::BufReader::with_capacity(1024, channel);
             monitor(
                 Connection::BuiltIn(&mut socket),
@@ -421,10 +480,12 @@ fn spawn(
     };
     Ok(Worker {
         _owner: owner,
+        backend,
         config: cfg,
         sampling,
         changes: Arc::new(changes),
         last: Instant::now(),
+        confirmed: false,
         exited: false,
         heartbeats: rx,
     })
@@ -437,7 +498,7 @@ async fn monitor(
     key: Key,
     sampling: Sampling,
     mut updates: tokio::sync::mpsc::UnboundedReceiver<Update>,
-    tx: mpsc::SyncSender<()>,
+    tx: mpsc::SyncSender<Progress>,
 ) {
     let mut current = sampling;
     let mut first = true;
@@ -461,7 +522,10 @@ async fn monitor(
             let Some(series) = s.stats.get_mut(&key) else {
                 break;
             };
-            if matches!(tx.try_send(()), Err(mpsc::TrySendError::Disconnected(_))) {
+            if matches!(
+                tx.try_send(Progress::Sample),
+                Err(mpsc::TrySendError::Disconnected(_))
+            ) {
                 break;
             }
             if let Some(reading) = reading {
@@ -575,12 +639,16 @@ fn splitting_or_closing_the_original_pane_keeps_only_that_connections_history() 
 #[test]
 fn defaults_only_use_a_valid_endpoint_after_storage_load() {
     let node = json!({"host":"lab","port":2222,"username":"dev",
-        "builtInSsh":true,"identityFile":"untrusted","knownHostsFile":"untrusted","pollSeconds":1,
+        "builtInSsh":false,"identityFile":"untrusted","knownHostsFile":"untrusted","pollSeconds":1,
         "mount":"/backup","showUsers":true,"showCpuTop":true});
     assert!(profile(&Value::Null, "lab", &node).is_none());
     let empty = json!({"hosts":{}});
     let auto = profile(&empty, "lab", &node).unwrap();
     assert_eq!(auto, json!({"host":"lab","port":2222,"username":"dev"}));
+    assert_eq!(Backend::select(&auto, false), Backend::BuiltIn);
+    assert_eq!(Backend::select(&auto, true), Backend::Fallback);
+    assert_eq!(Backend::select(&node, false), Backend::OpenSsh);
+    assert_eq!(Backend::select(&node, true), Backend::OpenSsh);
     assert_eq!(PollInterval::for_host(&auto).seconds(), 3);
     assert_eq!(details::Fields::for_host(&auto).tick(), b"\n");
     assert!(processes::Options::for_host(&auto) == processes::Options::default());
@@ -591,6 +659,60 @@ fn defaults_only_use_a_valid_endpoint_after_storage_load() {
     assert!(profile(&saved, "lab", &other).is_none());
     other["host"] = json!("-invalid");
     assert!(profile(&empty, "new", &other).is_none());
+}
+
+#[test]
+fn compatibility_choice_is_scoped_to_the_connection_and_transport() {
+    let shared = Shared::default();
+    let mut pool = Workers::default();
+    let mut tree = json!([{"label":"lab","id":"n","connectionId":"c","connectionState":"active",
+        "host":"lab.invalid","port":22,"username":"dev","terminalIds":["1"]}]);
+    let auto = endpoint(&tree[0]).unwrap();
+    let key = resolve(&tree)["lab"].clone();
+    pool.fallback.insert(key.clone(), auto.clone());
+    let mut cfg = json!({"hosts":{}});
+    sync(&shared, &mut pool, &tree, &cfg);
+    assert!(pool.fallback.contains_key(&key));
+    cfg["hosts"]["lab"] = auto.clone();
+    for (field, value) in [
+        ("builtInSsh", json!(true)),
+        ("mount", json!("/data")),
+        ("pollSeconds", json!(60)),
+    ] {
+        cfg["hosts"]["lab"][field] = value;
+        sync(&shared, &mut pool, &tree, &cfg);
+        assert!(pool.fallback.contains_key(&key));
+    }
+    cfg["hosts"]["lab"]["builtInSsh"] = json!(false);
+    sync(&shared, &mut pool, &tree, &cfg);
+    assert!(pool.fallback.is_empty());
+    cfg["hosts"]["lab"] = auto.clone();
+    pool.fallback.insert(key.clone(), auto.clone());
+    pool.retry(&key);
+    assert!(pool.fallback.is_empty());
+    pool.fallback.insert(key, auto);
+    tree[0]["connectionId"] = json!("new");
+    sync(&shared, &mut pool, &tree, &cfg);
+    assert!(pool.fallback.is_empty());
+}
+
+#[test]
+fn fallback_preserves_strict_openssh_checks() {
+    let mut cfg = json!({"host":"lab","username":"dev","port":2222,
+        "identityFile":"~/key","knownHostsFile":"~/trusted hosts"});
+    let cmd = ssh(&cfg).unwrap();
+    let args: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap()).collect();
+    for arg in [
+        "-oStrictHostKeyChecking=yes",
+        "-oUpdateHostKeys=no",
+        "-oBatchMode=yes",
+        "-oUserKnownHostsFile=\"~/trusted hosts\"",
+        "~/key",
+    ] {
+        assert!(args.contains(&arg));
+    }
+    cfg["knownHostsFile"] = json!("bad\"file");
+    assert!(ssh(&cfg).is_err());
 }
 
 #[test]
@@ -678,10 +800,10 @@ fn ssh(cfg: &Value) -> io::Result<Command> {
     if let Some(path) = key.as_deref() {
         cmd.args(["-oIdentitiesOnly=yes", "-i", path]);
     }
-    if let Some(path) = cfg["knownHostsFile"]
-        .as_str()
-        .filter(|s| !s.is_empty() && !s.contains(['"', '\r', '\n']))
-    {
+    if let Some(path) = cfg["knownHostsFile"].as_str().filter(|s| !s.is_empty()) {
+        if path.contains('"') || path.contains(char::is_control) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         cmd.arg(format!(
             "-oUserKnownHostsFile=\"{}\"",
             path.replace('\\', "/")

@@ -4,7 +4,7 @@
 
 用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、取樣間隔、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-[下載 Windows x64 v0.2.18](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.18/SSH-Glass-0.2.18-Windows-x64.zip)
+[下載 Windows x64 v0.2.19](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.19/SSH-Glass-0.2.19-Windows-x64.zip)
 
 ## 安裝到 OxideTerm 2.7.0-beta.2
 
@@ -13,7 +13,7 @@
 3. 在 OxideTerm 連上名稱唯一的 Linux SSH 主機，保持終端分頁可見。幾秒後右上角會自動顯示監控卡片，首次啟用也不會跳轉到設定頁。
 4. 想調整時，從側欄開啟 **SSH Glass → Settings**，選擇 **SSH host**。可從 **Disk** 直接選磁碟，或調整取樣間隔、不透明度和選用資訊，再按 **Save & monitor**。
 
-**新連線預設值**　每 3 秒取樣，曲線顯示最近 1 分鐘，磁碟選擇根目錄 `/`，五項選用資訊預設關閉。不透明度沿用所有主機的共用設定，初始值為 65%。只有儲存設定或從卡片切換磁碟才會新增主機紀錄。
+**新連線預設值**　優先使用內建 SSH，不相容時自動切換至 Windows OpenSSH。每 3 秒取樣，曲線顯示最近 1 分鐘，磁碟選擇根目錄 `/`，五項選用資訊預設關閉。不透明度沿用所有主機的共用設定，初始值為 65%。只有儲存設定或從卡片切換磁碟才會新增主機紀錄。
 
 **升級提醒**　原有設定會保留。0.2.15 之前移除的主機會套用預設值。從 0.2.15 起，按 **Stop** 會記住該連線名稱，直到再次按 **Save & monitor**。若同名設定的主機、連接埠或帳號有變，請先確認新資料再儲存。
 
@@ -27,7 +27,7 @@
 
 狀態列會跟著選取的主機更新。**Waiting** 表示要先切回 SSH 終端，**Starting** 表示正在等待首批資料，**Live** 表示已收到近期讀數。**No data** 時可重試。**Review** 提醒你核對變動的位址、連接埠或帳號，**Stopped** 表示已停止監控。看到 **Unsaved** 表示修改還沒生效。
 
-**Disk** 會沿用目前的監控資料列出掛載點。沒有即時清單時，可按 **Load disks** 另外建立短暫的 SSH 連線讀取。取樣選單會在每個間隔旁標出曲線涵蓋的時間。
+**Disk** 會沿用目前的監控資料列出掛載點。沒有即時清單時，可按 **Load disks** 另外透過 Windows OpenSSH 建立短暫連線讀取。取樣選單會在每個間隔旁標出曲線涵蓋的時間。
 
 在 **Connection** 選擇主機，從 [**SSH poll interval** 下拉選單](evidence/settings-poll.png) 選擇 **1、2、3、5、10、15、30 或 60 秒**，再按 **Save & monitor**。每台主機各自保存間隔，未設定的主機沿用 3 秒。只改間隔時會沿用現有監控連線，圖表歷史也會保留。
 
@@ -129,17 +129,21 @@ _第二張圖已累積約 8 分鐘的資料。剛開始監控時，曲線會從�
 
 ![左側浮窗已拖動，右側仍在右上角](evidence/dragged.png)
 
-## 多連線省記憶體模式
+## 自動選擇 SSH 連線方式
 
-預設每條獨立監控連線都會啟動一個 Windows `ssh.exe`。要減少常駐程序，請到 **SSH Glass → Settings → Connection** 選擇主機，勾選 **Built-in SSH (lower memory)**，按 **Save & monitor** 再回到終端。每台主機分開設定。內建模式在外掛內共用事件迴圈，每條連線仍各自驗證、取樣，取樣間隔和 30 FPS 曲線目標不變。磁碟清單會隨第一批監控資料載入。
+新連線和未指定模式的舊設定預設勾選 **Prefer built-in SSH**，不用逐台設定。相容的連線在外掛內共用事件迴圈，無須啟動 `ssh.exe`。各連線獨立驗證、取樣並保留歷史資料，曲線目標維持 30 FPS。
 
-**金鑰與信任**　儲存並啟用後，外掛會先核對 `known_hosts` 裡的明文主機名稱或 IP。非 22 埠要有 `[主機]:連接埠` 紀錄。通過驗證後，外掛直接讀取本機未加密的 OpenSSH 私鑰，依序使用已存的路徑、相符的 IdentityFile 或 `~/.ssh/id_ed25519`，不保存私鑰內容。找不到可用的金鑰或主機驗證失敗時會停止該次連線。若使用 SSH Agent、加密私鑰、雜湊主機名稱、主機憑證或撤銷清單，請保留原本的 Windows OpenSSH 設定。不要移除金鑰密碼或略過主機驗證。
+在 **SSH Glass → Settings** 選擇主機，**Live** 旁會顯示 **Built-in SSH**（內建）、**OpenSSH · fallback**（自動切換）或 **Windows OpenSSH**（指定使用）。若要固定使用 Windows OpenSSH，在 **Connection** 取消勾選 **Prefer built-in SSH**，再按 **Save & monitor**。原本已明確關閉的設定會保留。
 
-**選用的 Windows 量測工具**　等卡片穩定後，執行 [Measure-SshGlass.ps1](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.18/overlay/tools/Measure-SshGlass.ps1)。預設量測 20 秒，僅計入 `oxide-hud.exe` 和它直接啟動的 `ssh.exe`。可用 `-HudId` 指定外掛 PID。`CorePct` 以單一邏輯核心為基準，`SystemPct` 以整台電腦為基準。`PrivateMiB` 為平均常駐私有記憶體，`WorkingSetMiB` 會重複計入共用頁面。使用外掛不需要執行此工具。
+**金鑰與信任**　外掛先核對 `known_hosts` 裡的明文主機名稱或 IP。非 22 埠要有 `[主機]:連接埠` 紀錄。驗證成功後，外掛才直接讀取本機未加密的 OpenSSH 私鑰，依序使用已存的路徑、相符的 IdentityFile 或 `~/.ssh/id_ed25519`，不保存私鑰內容。
+
+**自動切換**　若只有雜湊主機名稱、找不到本機金鑰、私鑰已加密或演算法不相容，該連線會自動改用 Windows OpenSSH。仍須通過主機驗證，並能以非互動方式登入，例如使用已解鎖的 SSH Agent。切換不會寫入主機設定，調整磁碟或取樣間隔也不會重連。重新連線或按 **Retry** 會重新判斷。主機金鑰不符、登入遭拒或連線逾時，會停止該次嘗試。
+
+**選用的 Windows 量測工具**　等卡片穩定後，執行 [Measure-SshGlass.ps1](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.19/overlay/tools/Measure-SshGlass.ps1)。預設量測 20 秒，僅計入 `oxide-hud.exe` 和它直接啟動的 `ssh.exe`。可用 `-HudId` 指定外掛 PID。`CorePct` 以單一邏輯核心為基準，`SystemPct` 以整台電腦為基準。`PrivateMiB` 為平均常駐私有記憶體，`WorkingSetMiB` 會重複計入共用頁面。使用外掛不需要執行此工具。
 
 ## 自動選擇 SSH 金鑰
 
-預設使用 Windows OpenSSH 時，插件會比對 `%USERPROFILE%\.ssh\config` 的 IdentityFile。支援明確的 Host 或 HostName 指向該位址的簡單別名，若有 User、Port 也須相符。支援絕對路徑和 ~/ 路徑。略過萬用字元與 Match 區段。遇到 Include、多把金鑰衝突或無相符設定，交由 OpenSSH 使用 Agent 或預設金鑰。插件不掃描私鑰，也不執行設定檔中的指令。仍須由 OpenSSH 驗證主機指紋。
+兩種 SSH 連線方式和 **Load disks** 都會比對 `%USERPROFILE%\.ssh\config` 的 IdentityFile。支援明確的 Host 或 HostName 指向該位址的簡單別名，若有 User、Port 也須相符。支援絕對路徑和 ~/ 路徑。略過萬用字元與 Match 區段。遇到 Include、多把金鑰衝突或無相符設定，內建 SSH 會檢查預設的 id_ed25519 路徑，Windows OpenSSH 會使用 Agent 或預設金鑰。插件不掃描私鑰，也不執行設定檔中的指令。仍須由 OpenSSH 驗證主機指紋。
 
 OxideTerm beta.2 會隱藏已存的金鑰路徑，因此無法使用只存在 OxideTerm 的金鑰。0.2.0 手動指定的路徑會保留。若要改用自動模式，按 **Use auto key** 再按 **Save & monitor**。
 
@@ -151,7 +155,7 @@ Rust 原生插件透過 `sessions.read` 比對工作階段、`ui.write` 建立�
 
 ## 行為與限制
 
-- 每個符合條件的可見 SSH 節點會透過 Windows OpenSSH 或選用的內建 SSH 建立額外連線，執行 src/sample.sh 的固定命令，按設定的間隔讀取 `/proc` 與 `df`。沒有讀取 OxideTerm 密碼、共用其 SSH 傳輸或向終端輸入指令。只比對上述 OpenSSH 金鑰設定，不支援 ProxyJump、互動密碼、需互動輸入的 MFA 或非 Linux 遠端。額外連線會留下登入紀錄。僅在允許額外連線的主機上使用。
+- 每個符合條件的可見 SSH 節點會透過內建 SSH 或 Windows OpenSSH 建立額外連線，執行 src/sample.sh 的固定命令，按設定的間隔讀取 `/proc` 與 `df`。沒有讀取 OxideTerm 密碼、共用其 SSH 傳輸或向終端輸入指令。只比對上述 OpenSSH 金鑰設定，不支援 ProxyJump、互動密碼、需互動輸入的 MFA 或非 Linux 遠端。額外連線會留下登入紀錄。僅在允許額外連線的主機上使用。
 - 主程式沒有提供 HWND 與分頁的直接對照。插件會比對父程序、視窗標題、SSH 節點名稱與設定的端點，並核對所有視窗的可見窗格總數與該節點的終端 ID 數量。節點名稱衝突、終端 ID 數量不足、隱私遮罩或分頁更名時可能隱藏卡片。請勿把其他分頁改成相同名稱。用 SSH 節點與連線 ID 分開存放歷史資料。長時間無資料會隱藏。
 - 右上角浮窗預設為 282 × 150 實體像素，開啟全部資訊後增高至 282 × 230。背景透明可調，把手和磁碟箭頭以外的區域可穿透點擊，不占用終端版面。磁碟顯示根目錄或 df 列出的 /dev 掛載點。網路速率加總非 lo 介面，虛擬網卡可能重複計算。Windows 高 DPI、多螢幕和原生 Windows 主程式整合尚未實測。
 - beta.2 的 hostTools.runExtension 在 Linux 測試中兩次逾時，這一版沒有請求 host_tools.custom.execute。請留意本機程序的作業系統權限。

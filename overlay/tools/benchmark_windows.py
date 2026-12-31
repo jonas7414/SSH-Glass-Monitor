@@ -18,18 +18,24 @@ SCRIPT = (ROOT / "src/sample.sh").read_text().strip()
 REPORT = ROOT / "measurements.json"
 
 
-async def run_mode(directory, builtin, report):
-    mode = "built-in" if builtin else "OpenSSH"
+# Expected number of resident ssh.exe children for eight monitors.
+MODES = {"built-in": 0, "mixed": 4, "OpenSSH": 8}
+
+
+async def run_mode(directory, mode, report):
     listeners, tree, hosts = [], [], {}
     logins, polls = Counter(), Counter()
     rejected = 0
-    identity = directory / "identity"
-    known = directory / "known_hosts"
+    # Isolate automatic key discovery from the runner's own SSH profile.
+    profile = directory / ".ssh"
+    profile.mkdir()
+    identity = profile / "id_ed25519"
+    known = profile / "known_hosts"
     ssh_dir = Path(os.environ["SystemRoot"]) / "System32/OpenSSH"
     # Exercise the runner's own key format and Windows file permissions.
     subprocess.run([str(ssh_dir / "ssh-keygen.exe"), "-q", "-t", "ed25519",
                     "-N", "", "-f", str(identity)], check=True)
-    public = directory / "identity.pub"
+    public = identity.with_suffix(".pub")
     server_key = asyncssh.generate_private_key("ssh-ed25519")
 
     async def respond(process):
@@ -66,14 +72,26 @@ async def run_mode(directory, builtin, report):
         addr = dict(host="127.0.0.1", port=port, username="monitor")
         tree.append(dict(**addr, label=name, id=name, connectionId=name,
                          connectionState="active", terminalIds=[str(i)]))
-        hosts[name] = dict(**addr, identityFile=identity.as_posix(),
-                           knownHostsFile=known.as_posix(), builtInSsh=builtin)
+        # The default case has no saved profiles. Mixed simulates existing
+        # profiles from before the preference existed, without a migration.
+        if mode != "built-in":
+            hosts[name] = dict(**addr, identityFile=identity.as_posix(),
+                               knownHostsFile=known.as_posix())
+            if mode == "OpenSSH":
+                hosts[name]["builtInSsh"] = False
         with known.open("ab") as f:
             f.write(f"[127.0.0.1]:{port} ".encode() + server_key.export_public_key())
 
+        if mode == "mixed" and i == 3:
+            # Only OpenSSH can resolve the first four hashed host entries.
+            subprocess.run([str(ssh_dir / "ssh-keygen.exe"), "-q", "-H",
+                            "-f", str(known)], check=True)
+            assert all(line.startswith("|1|") for line in known.read_text().splitlines())
+
     pipe = asyncio.subprocess.PIPE
     hud = await asyncio.create_subprocess_exec(
-        str(EXE), cwd=directory, stdin=pipe, stdout=pipe, stderr=pipe)
+        str(EXE), cwd=directory, stdin=pipe, stdout=pipe, stderr=pipe,
+        env=dict(os.environ, USERPROFILE=str(directory)))
     windows = []
     for node in tree:
         panel = tk.Toplevel(ROOT_WINDOW)
@@ -87,10 +105,18 @@ async def run_mode(directory, builtin, report):
         msg = dict(protocolVersion=1, requestId=request_id, payload=payload)
         hud.stdin.write((json.dumps(msg) + "\n").encode())
 
+    expected_badge = {"built-in": "Built-in SSH", "mixed": "OpenSSH · fallback",
+                      "OpenSSH": "Windows OpenSSH"}[mode]
+    badges = set()
+
     async def protocol():
         send("start", kind=dict(type="activate", manifest=MANIFEST, permissions=MANIFEST["permissions"]))
         while line := await hud.stdout.readline():
             call = json.loads(line)["payload"]
+            if call.get("type") == "registerContribution":
+                # The settings tab selects node0, one of the hashed pins in mixed mode.
+                if f'"label": "{expected_badge}"' in json.dumps(call, ensure_ascii=False):
+                    badges.add(expected_badge)
             if call.get("type") == "callHostApi":
                 result = {"getTree": tree, "getTokens": {},
                           "get": dict(opacity=65, hosts=hosts)}[call["method"]]
@@ -132,14 +158,15 @@ async def run_mode(directory, builtin, report):
         if reader.returncode:
             raise RuntimeError("Windows process measurement failed " + err.decode(errors="replace")[-350:])
         usage = json.loads(stdout)
-        assert usage[1]["Count"] == (0 if builtin else 8), f"Unexpected process counts {usage}"
+        assert expected_badge in badges, f"Missing status badge {expected_badge}"
+        assert usage[1]["Count"] == MODES[mode], f"Unexpected process counts {usage}"
         assert len(logins) == 8 and all(n == 1 for n in logins.values()), "Session restarted"
         assert all(polls[p] - previous[p] >= 5 for p in logins), "Missing polls"
         assert len(intervals) >= 3, "Missing frame counts"
         elapsed = sum(s for _, s, _ in intervals)
         fps = sum(n for n, _, _ in intervals) / elapsed
         per_card = sum(n for _, _, n in intervals) / (8 * elapsed)
-        report[mode] = dict(usage=usage, fps=fps, presentationsPerCard=per_card,
+        report[mode] = dict(usage=usage, backend=expected_badge, fps=fps, presentationsPerCard=per_card,
                             intervals=intervals, connections=len(logins))
         print(json.dumps(report[mode], indent=2))
         print(f"::notice title=Eight sessions with {mode}::{json.dumps(report[mode])}")
@@ -163,17 +190,17 @@ async def run_mode(directory, builtin, report):
 
 async def main():
     report = {}
-    for mode in (False, True):
+    for mode in MODES:
         try:
             with tempfile.TemporaryDirectory(dir=os.getenv("RUNNER_TEMP")) as name:
                 await run_mode(Path(name), mode, report)
         except Exception as exc:
-            report[str(mode)] = dict(error=str(exc))
+            report[mode] = dict(error=str(exc))
             print(type(exc).__name__, exc)
             message = " ".join(str(exc).splitlines()).replace("%", "%25")
-            print(f"::error title=SSH test (built-in {mode})::{type(exc).__name__} {message}")
+            print(f"::error title=SSH test ({mode})::{type(exc).__name__} {message}")
         REPORT.write_text(json.dumps(report, indent=2))
-    if "OpenSSH" not in report or "built-in" not in report:
+    if any("error" in report[mode] for mode in MODES):
         raise RuntimeError("Missing Windows measurements")
     if "GITHUB_STEP_SUMMARY" in os.environ:
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:

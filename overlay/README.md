@@ -4,7 +4,7 @@
 
 Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, poll interval, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.18 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.18/SSH-Glass-0.2.18-Windows-x64.zip)
+[Download v0.2.19 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.19/SSH-Glass-0.2.19-Windows-x64.zip)
 
 ## Install on OxideTerm 2.7.0-beta.2
 
@@ -13,7 +13,7 @@ Monitor Linux CPU, memory, network traffic and disk usage in a click-through ove
 3. Connect to a Linux SSH host with a unique profile name and keep the terminal visible. The card appears at the top right after a few seconds. The plugin leaves your terminal in focus on first use.
 4. To customize the card, open **SSH Glass → Settings** in the sidebar and select **SSH host**. Choose a mount in **Disk**, adjust the interval, opacity or optional details, then click **Save & monitor**.
 
-**New connections** use a 3-second poll interval, a one-minute chart and the root disk `/`. The five optional features start off. Opacity follows the global setting, initially 65%. A host record is created only when you save settings or change the disk on the card.
+**New connections** prefer built-in SSH and switch to Windows OpenSSH automatically when needed. They use a 3-second poll interval, a one-minute chart and the root disk `/`. The five optional features start off. Opacity follows the global setting, initially 65%. A host record is created only when you save settings or change the disk on the card.
 
 **Upgrading** keeps saved profiles. Versions since 0.2.15 remember stopped profiles until you click **Save & monitor**. A host removed before 0.2.15 starts with defaults. If the host, port or username of a saved profile changes, verify the new details and save again.
 
@@ -27,7 +27,7 @@ Monitor Linux CPU, memory, network traffic and disk usage in a click-through ove
 
 The status bar follows the selected host. **Waiting** means you need to show the SSH terminal. **Starting** means the sampler is waiting for readings. **Live** confirms recent data. **No data** offers a retry. **Review** asks you to verify a changed address, port or username. **Stopped** stays off until you save. **Unsaved** marks edits that have yet to take effect.
 
-**Disk** lists mounts from the current readings. When the list is unavailable, **Load disks** can fetch it over a short separate SSH connection. The interval menu shows the chart duration beside each choice.
+**Disk** lists mounts from the current readings. When the list is unavailable, **Load disks** can fetch it over a separate, short-lived Windows OpenSSH connection. The interval menu shows the chart duration beside each choice.
 
 In **Connection**, select a host, choose **1, 2, 3, 5, 10, 15, 30 or 60 seconds** from the [**SSH poll interval** menu](evidence/settings-poll.png) and click **Save & monitor**. Each host keeps its own interval. Profiles without a saved interval use 3 seconds. Changing only the interval keeps the monitoring connection and chart history intact.
 
@@ -129,17 +129,21 @@ The overlay starts at the top right below the tabs. **Drag the six-dot handle** 
 
 ![One overlay moved while the other remained at the top right](evidence/dragged.png)
 
-## Lower memory use with multiple connections
+## Automatic SSH selection
 
-Each independent monitor starts a Windows `ssh.exe` process by default. To avoid these processes, select a host in **SSH Glass → Settings → Connection**, enable **Built-in SSH (lower memory)**, choose **Save & monitor** and return to the terminal. Repeat for each eligible host. Built-in connections share one event loop. Authentication, readings and history stay separate. The poll interval and 30 FPS target stay the same. Disks appear with the first live readings.
+New connections and saved profiles without an explicit preference use **Prefer built-in SSH** by default. No setup is needed per host. Compatible monitors share one event loop without starting `ssh.exe`. Each keeps its own authentication, readings and history. The chart target stays at 30 FPS.
 
-**Before accessing the private key**, the plugin checks an exact hostname or IP entry in `known_hosts` (use `[host]:port` for nonstandard ports). After the host proves its identity, the plugin reads an unencrypted local OpenSSH private key directly. It uses a previously saved path, a matching IdentityFile or the default `~/.ssh/id_ed25519`. The plugin never stores the key contents. A missing key or failed host check ends that connection attempt. Keep Windows OpenSSH for an agent, encrypted keys, hashed hostnames, host certificates or revocation lists. Keep existing passphrases and host verification in place.
+**SSH Glass → Settings** shows **Built-in SSH**, **OpenSSH · fallback** or **Windows OpenSSH** beside **Live**. To always use Windows OpenSSH for a specific host, clear **Prefer built-in SSH** under **Connection** and click **Save & monitor**. An existing explicit opt-out stays in effect.
 
-**To measure Windows resource usage**, wait until the cards are stable and run [Measure-SshGlass.ps1](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.18/overlay/tools/Measure-SshGlass.ps1). It samples `oxide-hud.exe` and its direct `ssh.exe` children for 20 seconds. Use `-HudId` to select one plugin PID. `CorePct` is relative to one logical processor and `SystemPct` to the whole machine. `PrivateMiB` measures the average private working set. `WorkingSetMiB` includes shared pages and can count them multiple times. Plugin use requires no script.
+**Key access**. The plugin verifies an exact hostname or IP entry in `known_hosts` (use `[host]:port` for nonstandard ports) before reading an unencrypted local OpenSSH private key directly. It uses a saved path, a matching IdentityFile or `~/.ssh/id_ed25519`. It never stores private key contents.
+
+**Automatic fallback**. If the host is recorded only by a hashed name, the local key is absent or encrypted, or the SSH algorithms are incompatible, Windows OpenSSH takes over for that connection. It still requires a trusted host and non-interactive access, such as an unlocked agent. The choice is temporary. Changing the disk or poll interval keeps the connection. Reconnecting or clicking **Retry** checks compatibility again. A host key mismatch, authentication rejection or network timeout ends the attempt without switching clients.
+
+**To measure Windows resource usage**, wait until the cards are stable and run [Measure-SshGlass.ps1](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.19/overlay/tools/Measure-SshGlass.ps1). It samples `oxide-hud.exe` and its direct `ssh.exe` children for 20 seconds. Use `-HudId` to select one plugin PID. `CorePct` is relative to one logical processor and `SystemPct` to the whole machine. `PrivateMiB` measures the average private working set. `WorkingSetMiB` includes shared pages and can count them multiple times. Plugin use requires no script.
 
 ## Automatic SSH keys
 
-In the default Windows OpenSSH mode, both **Load disks** and monitoring look for one matching IdentityFile in `%USERPROFILE%\.ssh\config`. Use a literal Host or a simple HostName alias matching the session address, with matching User and Port when specified. Absolute and ~/ paths are supported. Wildcards and Match blocks are skipped. Include, conflicting keys or no match leave authentication to OpenSSH's agent and default keys. SSH Glass does not scan private keys or execute config commands. Verify the host fingerprint in OpenSSH first.
+Both SSH clients and **Load disks** look for one matching IdentityFile in `%USERPROFILE%\.ssh\config`. Use a literal Host or a simple HostName alias matching the session address, with matching User and Port when specified. Absolute and ~/ paths are supported. Wildcards and Match blocks are skipped. With Include, conflicting keys or no match, the built-in client checks the default id_ed25519 path. Windows OpenSSH uses its agent and default keys. SSH Glass does not scan private keys or execute config commands. Verify the host fingerprint in OpenSSH first.
 
 OxideTerm beta.2 hides its saved key paths. A key available only in OxideTerm cannot be reused. Existing 0.2.0 overrides are preserved until you click **Use auto key** and **Save & monitor**.
 
