@@ -44,13 +44,13 @@ def rect(h):
     return (r.left, r.top, r.right, r.bottom)
 
 
-def capture(name):
+def capture(name, box=(302, 213, 978, 704)):
     time.sleep(1.2)
     h = u.GetForegroundWindow()
     img = ImageGrab.grab(include_layered_windows=True)
     img.save(OUT / (name + ".png"))
     buf = io.BytesIO()
-    img = img.crop((302, 213, 978, 704))
+    img = img.crop(box)
     img.thumbnail((760, 560))
     img.quantize(28).save(buf, format="PNG", optimize=True)
     log(f"{name} {title(h)} {rect(h)}")
@@ -168,6 +168,49 @@ def select_zip():
     time.sleep(2)
 
 
+def check_hud(app):
+    from PIL import ImageChops
+
+    u.FindWindowW.argtypes = (wt.LPCWSTR, wt.LPCWSTR)
+    u.FindWindowW.restype = wt.HWND
+    images = []
+    positions = []
+    for name, minimum in (("first", 4), ("later", 8)):
+        limit = time.monotonic() + 28
+        while time.monotonic() < limit:
+            h = u.FindWindowW("OxideGlassV1", "SSH Glass")
+            if len(samples) >= minimum and h and u.IsWindowVisible(h):
+                break
+            time.sleep(.25)
+        else:
+            capture("timeout")
+            raise RuntimeError(f"Visible HUD missing or samples stopped at {len(samples)}")
+        time.sleep(.75)
+        bounds = rect(h)
+        pid = wt.DWORD()
+        u.GetWindowThreadProcessId(h, ct.byref(pid))
+        import psutil
+        hud = psutil.Process(pid.value)
+        assert Path(hud.exe()).samefile(PLUGIN / "bin/oxide-hud.exe")
+        assert hud.ppid() == app.pid
+        assert title(u.GetForegroundWindow()) == "Loopback"
+        img = ImageGrab.grab(include_layered_windows=True)
+        img.save(OUT / f"{name}.png")
+        panel = img.crop(bounds)
+        panel.save(OUT / f"{name}Card.png")
+        images.append(panel)
+        positions.append(bounds)
+    assert positions[0] == positions[1]
+    assert images[0].width == 282
+    diff = ImageChops.difference(*images)
+    value = diff.crop((44, 31, 144, 118)).getbbox()
+    chart = diff.crop((160, 31, 270, 118)).getbbox()
+    assert value and chart, "No change in readings or chart"
+    gaps = [round(b[0]-a[0], 2) for a, b in zip(samples, samples[1:])]
+    log(f"Live HUD {positions[0]}, sample gaps {gaps}, numeric changes {value}, chart changes {chart}")
+    (OUT / 'polls.json').write_text(json.dumps(samples, indent=2))
+
+
 def test():
     log(f"Desktop {width}x{height}")
     DATA.mkdir(exist_ok=True)
@@ -197,9 +240,31 @@ def test():
             click(649, 283)
             select_zip()
             u.SetCursorPos(230, 645)
-            capture('preview')
+            click(890, 345)
+            u.SetCursorPos(225, 619)
+            for _ in range(25):
+                if (PLUGIN / "plugin.json").exists():
+                    break
+                time.sleep(1)
+            capture('install')
+            def state():
+                path = DATA / "plugin-config.json"
+                config = json.loads(path.read_text()) if path.exists() else {}
+                return dict(directory=PLUGIN.exists(), manifest=(PLUGIN / 'plugin.json').is_file(),
+                            binary=(PLUGIN / 'bin/oxide-hud.exe').is_file(),
+                            registered="io.github.oxide-hud" in config.get("plugins", {}))
+            log(f"After Install: {state()}")
+            app.terminate()
+            app.wait(10)
+            time.sleep(1)
+            app = subprocess.Popen([EXE])
+            time.sleep(7)
+            log(f"After restart: {state()}")
         else:
-            capture('folder')
+            click(892, 439)
+            u.SetCursorPos(225, 619)
+            time.sleep(2)
+            capture('enabled', (270, 100, 985, 647))
 
 
 if __name__ == "__main__":
