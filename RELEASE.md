@@ -1,23 +1,18 @@
-**SSH Glass Monitor 0.2.17** for Windows x64 and OxideTerm 2.7.0-beta.2 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.17/README.zh-TW.md)
+**SSH Glass Monitor 0.2.18** for Windows x64 and OxideTerm 2.7.0-beta.2 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.18/README.zh-TW.md)
 
-**Lower overhead for multiple SSH sessions**
+## Lower memory use with multiple monitors
 
-- Windows on the same SSH node and connection share the rendered card, chart cache and existing sampler. Each window keeps its own position, drag handle, disk arrow and click-through behavior.
-- The plugin releases the bitmap when the last card for that connection disappears. Background polling and up to 20 minutes of history continue. Different node or connection IDs keep separate readings and OpenSSH processes.
-- Each worker reuses short response buffers and parses counters, mounts and optional details before taking the lock shared with the animation thread. The default SSH poll interval remains 3 seconds. Visible charts still target 30 FPS.
-- History grows in smaller blocks and releases spare capacity as fast samples age out. Historical graph values use 32-bit floats. The newest reading, counter calculations and timestamps retain their previous precision.
+Select a host under **SSH Glass → Settings → Connection**, check **Built-in SSH (lower memory)**, choose **Save & monitor**, then return to the terminal. Repeat for each eligible host. You can switch back by clearing the checkbox and saving.
 
-**Measurements compared with 0.2.16**
+- Eight independent monitors can now keep eight authenticated SSH connections inside one plugin process with no resident `ssh.exe` children. Each connection keeps its own history, poll interval and disk selection.
+- The default remains Windows OpenSSH. Existing profiles and new automatic connections keep their current authentication behavior.
+- Charts still target 30 FPS. Between scroll steps, the renderer updates only groups of pixels where the two cached coverage maps differ. The default SSH poll interval stays at 3 seconds.
+- The optional [Windows measurement script](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.18/overlay/tools/Measure-SshGlass.ps1) reports CPU, private working set and total working set separately for the plugin and its direct SSH clients, plus their combined usage.
 
-| Work measured | Before | After |
-| --- | ---: | ---: |
-| Draw charts for 8 independent sessions, offscreen | 574 µs/frame | 299 µs/frame |
-| Parse one sample with two disks and update its history | 1.70 µs | 0.84 µs |
-| History buffer per session at 3-second polling | 28 KiB | 16.25 KiB |
-| History buffer per session at 1-second polling | 112 KiB | 47.5 KiB |
+## Before enabling built-in SSH
 
-These are component measurements on a Linux test machine. Times are medians of three alternating release-build runs. The chart test used 21 readings per session and 1,800 frames at simulated 30 Hz timestamps. Memory figures cover the allocated history ring after an hour of simulated polling. The tests exclude SSH transport, window presentation and other process memory.
+The plugin checks an exact `known_hosts` entry for the host and port, then reads an unencrypted local OpenSSH private key directly. It uses a previously saved path, a matching IdentityFile or `~/.ssh/id_ed25519`. It never saves the private key contents. Keep Windows OpenSSH for SSH agents, encrypted keys, hashed host entries, host certificates or revocation lists. Keep passphrases and host verification in place.
 
-Win32 tests under Wine used eight windows and local SSH test endpoints. Eight windows on the same connection used one monitoring login. Eight distinct connections used eight logins. The desktop, SSH clients and graphics drivers affect total CPU usage and frame rate. Native Windows end-to-end testing with OxideTerm remains pending.
+## Upgrade
 
-**Upgrade** by disabling the plugin, extracting the Windows ZIP into the existing `io.github.oxide-hud` folder under **Plugin Manager → Installed → Open Directory**, refreshing and enabling the plugin. Saved settings carry over. Beta.2 ZIP import can stall.
+Disable the plugin, extract the Windows ZIP into the existing `io.github.oxide-hud` folder under **Plugin Manager → Installed → Open Directory**, refresh and enable it. Saved settings carry over. Beta.2 ZIP import can stall. OxideTerm itself stays unchanged.

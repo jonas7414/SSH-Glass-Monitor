@@ -4,7 +4,7 @@
 
 Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, poll interval, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.17 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.17/SSH-Glass-0.2.17-Windows-x64.zip) · [Checksums](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.17) · [Details and testing](overlay/README.md)
+[Download v0.2.18 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.18/SSH-Glass-0.2.18-Windows-x64.zip) · [Checksums](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.18) · [Details and testing](overlay/README.md)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="overlay/evidence/ssh-glass-capacity-dark.png">
@@ -106,7 +106,7 @@ The tooltip uses the same `df -Pk` sample without extra SSH requests. Available 
 
 The windows share one monitoring SSH connection, poll interval and disk selection. A new window starts at the top right with the history already collected. Different SSH nodes keep separate readings. Use a distinct profile name for each node.
 
-**Multiple windows** with the same SSH node and connection ID share one rendered card. The plugin draws the charts once per frame at a target of 30 FPS. Each window keeps its own position and click targets. When the last card for a connection is hidden, the plugin frees the bitmap and drawing cache. Sampling and up to 20 minutes of history continue while the SSH connection remains active. Separate connections use separate OpenSSH processes even if the IP address matches.
+**Multiple windows** with the same SSH node and connection ID share one rendered card. The plugin draws the charts once per frame at a target of 30 FPS. Each window keeps its own position and click targets. When the last card for a connection is hidden, the plugin frees the bitmap and drawing cache. Sampling and up to 20 minutes of history continue while the SSH connection remains active. Separate connections keep independent samples and histories even if the IP address matches.
 
 ![Two alpha windows with the second card dragged down](overlay/evidence/same-server-drag.png)
 
@@ -136,9 +136,17 @@ The overlay starts at the top right below the tabs. **Drag the six-dot handle** 
 
 ![One overlay moved while the other remained at the top right](overlay/evidence/dragged.png)
 
+## Lower memory use with multiple connections
+
+Each independent monitor starts a Windows `ssh.exe` process by default. To avoid these processes, select a host in **SSH Glass → Settings → Connection**, enable **Built-in SSH (lower memory)**, choose **Save & monitor** and return to the terminal. Repeat for each eligible host. Built-in connections share one event loop. Authentication, readings and history stay separate. The poll interval and 30 FPS target stay the same. Disks appear with the first live readings.
+
+**Before accessing the private key**, the plugin checks an exact hostname or IP entry in `known_hosts` (use `[host]:port` for nonstandard ports). After the host proves its identity, the plugin reads an unencrypted local OpenSSH private key directly. It uses a previously saved path, a matching IdentityFile or the default `~/.ssh/id_ed25519`. The plugin never stores the key contents. A missing key or failed host check ends that connection attempt. Keep Windows OpenSSH for an agent, encrypted keys, hashed hostnames, host certificates or revocation lists. Keep existing passphrases and host verification in place.
+
+**To measure Windows resource usage**, wait until the cards are stable and run [Measure-SshGlass.ps1](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.18/overlay/tools/Measure-SshGlass.ps1). It samples `oxide-hud.exe` and its direct `ssh.exe` children for 20 seconds. Use `-HudId` to select one plugin PID. `CorePct` is relative to one logical processor and `SystemPct` to the whole machine. `PrivateMiB` measures the average private working set. `WorkingSetMiB` includes shared pages and can count them multiple times. Plugin use requires no script.
+
 ## Automatic SSH keys
 
-Both **Load disks** and monitoring look for one matching IdentityFile in `%USERPROFILE%\.ssh\config`. Use a literal Host or a simple HostName alias matching the session address, with matching User and Port when specified. Absolute and ~/ paths are supported. Wildcards and Match blocks are skipped. Include, conflicting keys or no match leave authentication to OpenSSH's agent and default keys. SSH Glass does not scan private keys or execute config commands. Verify the host fingerprint in OpenSSH first.
+In the default Windows OpenSSH mode, both **Load disks** and monitoring look for one matching IdentityFile in `%USERPROFILE%\.ssh\config`. Use a literal Host or a simple HostName alias matching the session address, with matching User and Port when specified. Absolute and ~/ paths are supported. Wildcards and Match blocks are skipped. Include, conflicting keys or no match leave authentication to OpenSSH's agent and default keys. SSH Glass does not scan private keys or execute config commands. Verify the host fingerprint in OpenSSH first.
 
 OxideTerm beta.2 hides its saved key paths. A key available only in OxideTerm cannot be reused. Existing 0.2.0 overrides are preserved until you click **Use auto key** and **Save & monitor**.
 

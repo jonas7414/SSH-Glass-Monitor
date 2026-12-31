@@ -1,5 +1,5 @@
 // Resolve a single explicit OpenSSH identity without executing Match exec,
-// changing the SSH destination or opening private key files in the plugin.
+// changing the SSH destination or opening a private key during discovery.
 use serde_json::Value;
 use std::{io::Read, path::PathBuf};
 

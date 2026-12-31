@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
+mod builtin;
 #[cfg(any(windows, test))]
 mod cadence;
 #[cfg(any(windows, test))]

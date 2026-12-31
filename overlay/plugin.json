@@ -1,9 +1,9 @@
 {
   "id": "io.github.oxide-hud",
   "name": "SSH Glass Monitor",
-  "version": "0.2.17",
+  "version": "0.2.18",
   "license": "MIT",
-  "description": "Automatically monitor visible Linux SSH terminals with a click-through overlay. Uses a separate Windows OpenSSH connection.",
+  "description": "Monitor Linux terminals in a click-through overlay using Windows OpenSSH or optional low-memory built-in SSH.",
   "engines": {
     "oxideterm": "=2.7.0-beta.2"
   },

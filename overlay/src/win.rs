@@ -306,6 +306,9 @@ impl Panel {
             }
             if self.visited.is_none() || self.stamp.time != stamp.time {
                 self.chart.set_samples(samples);
+            } else {
+                // Repainting labels clears the entire bitmap, including the plots.
+                self.chart.invalidate();
             }
             self.layer.paint(stamp.alpha, stamp.theme, |dc| {
                 labels(dc, self.chart.latest(), &stamp)
@@ -453,6 +456,8 @@ unsafe fn run_ui(shared: Shared) {
     let mut next_frame = Instant::now();
     let mut wake = next_frame;
     let mut animating = false;
+    #[cfg(feature = "frame-metrics")]
+    let (mut started, mut frames, mut presented) = (Instant::now(), 0u32, 0u32);
     loop {
         let mut msg = zeroed();
         while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -544,10 +549,26 @@ unsafe fn run_ui(shared: Shared) {
                 continue;
             }
             animating |= !is_preview;
+            #[cfg(feature = "frame-metrics")]
+            if frame && panel.changed {
+                presented += 1;
+            }
             keep.insert(*owner);
         }
         huds.retain(|o, _| keep.contains(o));
         panels.retain(|_, panel| panel.visited == Some(now));
+        // Only the dedicated Windows benchmark build emits frame counts.
+        #[cfg(feature = "frame-metrics")]
+        if huds.len() != 8 || panels.len() != 8 {
+            (started, frames, presented) = (now, 0, 0);
+        } else if frame {
+            frames += 1;
+            let seconds = now.duration_since(started).as_secs_f64();
+            if seconds >= 5. {
+                eprintln!("frames {frames} {seconds:.6} {presented}");
+                (started, frames, presented) = (now, 0, 0);
+            }
+        }
         menu.update(&huds, &shared, module);
         hover.update(&huds, &panels, &menu, module, now, &shared);
         animating |= grip::dragging();

@@ -398,6 +398,7 @@ impl Settings {
         let stopped = self.saved["stopped"].get(&self.selected).is_some();
         let saved = &self.saved["hosts"][&self.selected];
         let unsaved = self.opacity != self.saved["opacity"].as_u64().unwrap_or(65)
+            || sampler::built_in(saved) != sampler::built_in(&self.draft)
             || PollInterval::for_host(saved) != PollInterval::for_host(&self.draft)
             || self.draft["mount"].as_str().unwrap_or("/")
                 != saved["mount"].as_str().unwrap_or("/")
@@ -422,12 +423,20 @@ impl Settings {
                 Health::Live if self.automatic() => {
                     ("Live", "success", "Using automatic settings.")
                 }
+                Health::Live if sampler::built_in(saved) => {
+                    ("Live", "success", "Using built-in SSH.")
+                }
                 Health::Live => ("Live", "success", "Using saved settings."),
                 Health::Starting => ("Starting", "info", "Waiting for the first SSH readings…"),
                 Health::Waiting => (
                     "Waiting",
                     "neutral",
                     "Show the SSH terminal to start monitoring.",
+                ),
+                Health::Unavailable if sampler::built_in(saved) => (
+                    "No data",
+                    "warning",
+                    "Check the host key and local identity, or turn off built-in SSH and save.",
                 ),
                 Health::Unavailable => (
                     "No data",
@@ -492,7 +501,8 @@ impl Settings {
         } else {
             json!({"kind":"statusBadge","label":"Auto key","tone":"info"})
         };
-        let connection = json!({
+        let builtin = sampler::built_in(&self.draft);
+        let mut connection = json!({
             "kind":"card","label":"Connection","gap":"normal","children":[
                 {"kind":"select","id":"host","label":"SSH host","value":self.selected,
                     "options":hosts,"disabled":self.pending.is_some()},
@@ -505,15 +515,23 @@ impl Settings {
                 {"kind":"row","children":[
                     readout("endpoint", "server", &endpoint),
                     key
-                ]}
+                ]},
+                {"kind":"checkbox","id":"builtInSsh","label":"Built-in SSH (lower memory)",
+                    "value":builtin,"disabled":busy}
             ]
         });
+        if builtin {
+            connection["children"].as_array_mut().unwrap().push(json!({
+                "kind":"markdown",
+                "text":"After saving, the plugin reads your unencrypted OpenSSH key (IdentityFile or id_ed25519) directly. Requires an exact known_hosts entry. Keep Windows OpenSSH for agent or encrypted keys."
+            }));
+        }
         let live_disks = self
             .monitors
             .get(&self.selected)
             .filter(|m| m.health == Health::Live && !m.mounts.is_empty());
         let mut actions = vec![];
-        if live_disks.is_none() || self.scan.is_some() {
+        if !builtin && (live_disks.is_none() || self.scan.is_some()) {
             actions.push(
                 json!({"kind":"button","id":"scan","label":"Load disks","variant":"outline",
                 "icon":"refresh-cw","size":"small","disabled":busy,"loading":self.scan.is_some()}),
@@ -699,6 +717,11 @@ impl Settings {
                     self.draft["pollSeconds"] = json!(poll.seconds());
                 }
             }
+            ("change", "builtInSsh") if self.draft.is_object() && self.scan.is_none() => {
+                if let Some(checked) = p["value"].as_bool() {
+                    self.draft[id] = json!(checked);
+                }
+            }
             ("change", "opacity") => {
                 if let Ok(n @ 10..=100) = value.parse::<u64>() {
                     self.opacity = n
@@ -715,7 +738,11 @@ impl Settings {
                 self.monitor_changed = true;
                 return Ok(());
             }
-            ("click", "scan") if self.draft.is_object() && self.scan.is_none() => {
+            ("click", "scan")
+                if self.draft.is_object()
+                    && self.scan.is_none()
+                    && !sampler::built_in(&self.draft) =>
+            {
                 self.scan = sampler::Scan::begin(&self.draft).ok();
                 self.notice = if self.scan.is_some() {
                     "Reading mount points…"
@@ -768,6 +795,39 @@ mod tests {
     use super::*;
     fn change(s: &mut Settings, id: &str, value: &str) {
         s.event(&json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,"type":"change","controlId":id,"value":value}})).unwrap();
+    }
+
+    #[test]
+    fn builtin_ssh_requires_a_saved_boolean_for_the_selected_profile() {
+        let node = json!({"label":"lab","id":"n","connectionId":"c","connectionState":"active",
+            "host":"localhost","port":22,"username":"dev","terminalIds":["1"],"builtInSsh":true});
+        let mut s = Settings::default();
+        s.response("load-glass", &json!({"status":"ok","value":null}))
+            .unwrap();
+        s.refresh(&json!([node])).unwrap();
+        assert!(!sampler::built_in(&s.draft));
+        change(&mut s, "builtInSsh", "true");
+        assert!(!sampler::built_in(&s.draft));
+        s.event(
+            &json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,
+            "type":"change","controlId":"builtInSsh","value":true}}),
+        )
+        .unwrap();
+        assert!(sampler::built_in(&s.draft));
+        assert!(s.status_bar().to_string().contains("Unsaved"));
+        assert!(s.editor().to_string().contains("unencrypted"));
+        assert!(!s.editor().to_string().contains("\"scan\""));
+        assert!(!sampler::built_in(&s.saved["hosts"]["lab"]));
+        s.event(
+            &json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,
+            "type":"click","controlId":"save"}}),
+        )
+        .unwrap();
+        let write = s.pending.clone().unwrap();
+        assert!(!sampler::built_in(&s.saved["hosts"]["lab"]));
+        s.response("verify-0", &json!({"status":"ok","value":write}))
+            .unwrap();
+        assert!(sampler::built_in(&s.saved["hosts"]["lab"]));
     }
 
     #[test]

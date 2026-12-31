@@ -1,5 +1,11 @@
 use super::*;
 use std::process::{Child, Command, Stdio};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt},
+    runtime::Runtime,
+    sync::mpsc::UnboundedSender,
+    time::timeout,
+};
 #[derive(Clone, Copy, PartialEq)]
 struct Sampling {
     poll: PollInterval,
@@ -16,7 +22,7 @@ enum Update {
 #[cfg(windows)]
 pub struct Access {
     pub options: processes::Options,
-    sender: std::sync::Weak<mpsc::Sender<Update>>,
+    sender: std::sync::Weak<UnboundedSender<Update>>,
 }
 
 #[cfg(windows)]
@@ -36,6 +42,7 @@ pub struct Workers {
     // An unconfigured host with no usable OpenSSH key must not be retried
     // on every tree refresh. A new connection or explicit save can try again.
     unconfirmed: HashSet<Key>,
+    runtime: Option<Runtime>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,20 +80,31 @@ impl Workers {
     }
 }
 
+enum Owner {
+    OpenSsh(Child),
+    BuiltIn(tokio::task::JoinHandle<()>),
+}
+
+impl Drop for Owner {
+    fn drop(&mut self) {
+        match self {
+            Self::OpenSsh(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            Self::BuiltIn(task) => task.abort(),
+        }
+    }
+}
+
 struct Worker {
-    child: Child,
+    _owner: Owner,
     config: Value,
     sampling: Sampling,
-    changes: Arc<mpsc::Sender<Update>>,
+    changes: Arc<UnboundedSender<Update>>,
     last: Instant,
     exited: bool,
     heartbeats: mpsc::Receiver<()>,
-}
-impl Drop for Worker {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
 }
 pub(super) fn matches(node: &Value, cfg: &Value) -> bool {
     ["host", "username"].iter().all(|&k| {
@@ -125,6 +143,7 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
     let Workers {
         live: workers,
         unconfirmed,
+        runtime,
     } = pool;
     let mut targets = resolve(tree);
     let nodes: HashMap<_, _> = tree
@@ -212,7 +231,7 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
         // Reserve a history only for an actual sampler. Inactive profiles
         // can be present in a large session tree without a single reading.
         shared.lock().unwrap().stats.entry(key.clone()).or_default();
-        if let Ok(w) = spawn(shared.clone(), key.clone(), transport, sampling) {
+        if let Ok(w) = spawn(runtime, shared.clone(), key.clone(), transport, sampling) {
             workers.insert(key, w);
         }
     }
@@ -242,178 +261,162 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
     }
 }
 
-fn exchange(
-    input: &mut impl Write,
-    stream: &mut impl BufRead,
-    tick: &[u8],
-    lines: &mut Vec<String>,
-    buf: &mut Vec<u8>,
-) -> io::Result<()> {
-    input.write_all(tick)?;
-    let mut count = 0;
-    loop {
-        buf.clear();
-        if !matches!(stream.by_ref().take(4097).read_until(b'\n', buf)?, 1..=4096) {
-            return Err(io::ErrorKind::InvalidData.into());
+type Socket = tokio::io::BufReader<russh::ChannelStream<russh::client::Msg>>;
+
+enum Connection<'a> {
+    // Only polled on a dedicated OS thread, never on the socket event loop.
+    Pipes(&'a mut (dyn Write + Send), &'a mut (dyn BufRead + Send)),
+    BuiltIn(&'a mut Socket),
+}
+
+impl Connection<'_> {
+    async fn exchange(
+        &mut self,
+        tick: &[u8],
+        lines: &mut Vec<String>,
+        buf: &mut Vec<u8>,
+    ) -> io::Result<()> {
+        match self {
+            Self::Pipes(input, _) => input.write_all(tick)?,
+            Self::BuiltIn(socket) => {
+                socket.get_mut().write_all(tick).await?;
+                socket.get_mut().flush().await?;
+            }
         }
-        let text = String::from_utf8_lossy(buf);
-        let text = text.trim_end_matches(['\r', '\n']);
-        if text == "END" {
-            lines.truncate(count);
-            return Ok(());
+        let mut count = 0;
+        loop {
+            buf.clear();
+            let bytes = match self {
+                Self::Pipes(_, stream) => (&mut **stream).take(4097).read_until(b'\n', buf)?,
+                Self::BuiltIn(socket) => (&mut **socket).take(4097).read_until(b'\n', buf).await?,
+            };
+            if !(1..=4096).contains(&bytes) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let text = String::from_utf8_lossy(buf);
+            let text = text.trim_end_matches(['\r', '\n']);
+            if text == "END" {
+                lines.truncate(count);
+                return Ok(());
+            }
+            if count >= 256 + details::MAX_LOGINS {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            // Reuse short counter and disk lines, but don't retain a large
+            // response when the next poll is small.
+            if let Some(line) = lines.get_mut(count).filter(|s| s.capacity() <= 512) {
+                line.clear();
+                line.push_str(text);
+            } else {
+                lines.truncate(count);
+                lines.push(text.to_owned());
+            }
+            count += 1;
         }
-        if count >= 256 + details::MAX_LOGINS {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        // Reuse short counter and disk lines, but don't retain a large
-        // response when the next poll is small.
-        if let Some(line) = lines.get_mut(count).filter(|s| s.capacity() <= 512) {
-            line.clear();
-            line.push_str(text);
-        } else {
-            lines.truncate(count);
-            lines.push(text.to_owned());
-        }
-        count += 1;
     }
 }
 
 #[test]
 fn reused_response_buffer_drops_previous_disk_login_and_process_rows() {
-    let mut input = Vec::new();
-    let mut stream = &b"C 200 30\r\nD 50% /\nA alex\nEND\nP 1 80 busy\nEND\nEND\n"[..];
-    let (mut lines, mut buf) = (Vec::new(), Vec::new());
-    for expected in [
-        vec!["C 200 30", "D 50% /", "A alex"],
-        vec!["P 1 80 busy"],
-        vec![],
-    ] {
-        exchange(&mut input, &mut stream, b"\n", &mut lines, &mut buf).unwrap();
-        assert_eq!(lines, expected);
-    }
-    assert_eq!(input, b"\n\n\n");
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut input = Vec::new();
+            let mut stream = &b"C 200 30\r\nD 50% /\nA alex\nEND\nP 1 80 busy\nEND\nEND\n"[..];
+            let (mut lines, mut buf) = (Vec::new(), Vec::new());
+            for expected in [
+                vec!["C 200 30", "D 50% /", "A alex"],
+                vec!["P 1 80 busy"],
+                vec![],
+            ] {
+                Connection::Pipes(&mut input, &mut stream)
+                    .exchange(b"\n", &mut lines, &mut buf)
+                    .await
+                    .unwrap();
+                assert_eq!(lines, expected);
+            }
+            assert_eq!(input, b"\n\n\n");
+        });
 }
 
-fn spawn(shared: Shared, key: Key, cfg: Value, sampling: Sampling) -> io::Result<Worker> {
-    let mut child = ssh(&cfg)?
-        .arg(include_str!("sample.sh").replace("\r\n", "\n"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let mut input = child.stdin.take().unwrap();
-    let mut stream = io::BufReader::with_capacity(1024, child.stdout.take().unwrap());
-    let (changes, updates) = mpsc::channel();
+pub fn built_in(cfg: &Value) -> bool {
+    cfg["builtInSsh"].as_bool() == Some(true)
+}
+
+fn spawn(
+    runtime: &mut Option<Runtime>,
+    shared: Shared,
+    key: Key,
+    cfg: Value,
+    sampling: Sampling,
+) -> io::Result<Worker> {
+    let (changes, updates) = tokio::sync::mpsc::unbounded_channel();
     let (tx, rx) = mpsc::sync_channel(1);
-    let run = move || {
-        let mut current = sampling;
-        let mut first = true;
-        let mut lines = Vec::new();
-        let mut buf = Vec::new();
-        let mut cache = processes::Cache::default();
-        let mut pending: Option<processes::Request> = None;
-        loop {
-            // Send one fixed request on the dedicated monitoring connection.
-            let sent = Instant::now();
-            if exchange(
-                &mut input,
-                &mut stream,
-                current.fields.tick(),
-                &mut lines,
-                &mut buf,
-            )
-            .is_err()
-            {
-                break;
-            }
-            {
-                let reading = Reading::parse(&lines, current.fields);
-                let mut s = shared.lock().unwrap();
-                let Some(series) = s.stats.get_mut(&key) else {
-                    break;
-                };
-                if matches!(tx.try_send(()), Err(mpsc::TrySendError::Disconnected(_))) {
-                    break;
-                }
-                if let Some(reading) = reading {
-                    series.apply(reading, current.poll);
-                }
-            }
-            // The first reading only establishes a baseline for rates. Get the
-            // first usable point promptly, even on a 60-second profile.
-            let mut next = if first {
-                first = false;
-                Instant::now() + Duration::from_secs(1)
-            } else {
-                sent + current.poll.period()
-            };
-            // Defer an uncached query at most once, even on slow connections.
-            let mut just_polled = true;
-            loop {
-                if let Some(req) = &pending {
-                    let metric = req.metric;
-                    let now = Instant::now();
-                    let cached = cache.get(metric, now);
-                    let margin = match metric {
-                        processes::Metric::Cpu => Duration::from_millis(400),
-                        processes::Metric::Ram => Duration::from_millis(100),
-                    };
-                    if req.reply.strong_count() == 0 || !current.top.enabled(metric) {
-                        pending = None;
-                    } else if cached.is_some()
-                        || just_polled
-                        || next.saturating_duration_since(now) > margin
-                    {
-                        let report = if let Some(cached) = cached {
-                            cached
-                        } else {
-                            if exchange(
-                                &mut input,
-                                &mut stream,
-                                metric.tick(),
-                                &mut lines,
-                                &mut buf,
-                            )
-                            .is_err()
-                            {
-                                return;
-                            }
-                            cache.store(metric, processes::parse(&lines), current.poll)
-                        };
-                        if let Some(reply) = req.reply.upgrade() {
-                            let _ = reply.set(report);
-                        }
-                        pending = None;
-                    }
-                }
-                just_polled = false;
-                match updates.recv_timeout(next.saturating_duration_since(Instant::now())) {
-                    Ok(Update::Top(req)) => pending = Some(req),
-                    Ok(Update::Configure(new)) => {
-                        // Start the new cadence promptly without a burst.
-                        if current.poll != new.poll || current.fields != new.fields {
-                            next = sent + Duration::from_secs(1);
-                        }
-                        cache.configure(new.top);
-                        current = new;
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => break,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                }
-            }
+    let script = include_str!("sample.sh").replace("\r\n", "\n");
+    let owner = if built_in(&cfg) {
+        // One event loop for every built-in monitor, even across different hosts.
+        if runtime.is_none() {
+            *runtime = Some(
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .max_blocking_threads(2)
+                    .thread_keep_alive(Duration::from_secs(2))
+                    .enable_all()
+                    .build()?,
+            );
         }
+        let profile = cfg.clone();
+        Owner::BuiltIn(runtime.as_ref().unwrap().spawn(async move {
+            let Ok(Some((_session, channel))) =
+                timeout(Duration::from_secs(12), builtin::connect(&profile, &script)).await
+            else {
+                return;
+            };
+            let mut socket = tokio::io::BufReader::with_capacity(1024, channel);
+            monitor(
+                Connection::BuiltIn(&mut socket),
+                shared,
+                key,
+                sampling,
+                updates,
+                tx,
+            )
+            .await;
+        }))
+    } else {
+        // Tokio implements Windows child pipes with a blocking pool. One
+        // thread per child bounds stack use, including simultaneous polls.
+        let mut child = ssh(&cfg)?
+            .arg(script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut input = child.stdin.take().unwrap();
+        let mut stream = io::BufReader::with_capacity(1024, child.stdout.take().unwrap());
+        let owner = Owner::OpenSsh(child);
+        std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                if let Ok(clock) = tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .build()
+                {
+                    clock.block_on(monitor(
+                        Connection::Pipes(&mut input, &mut stream),
+                        shared,
+                        key,
+                        sampling,
+                        updates,
+                        tx,
+                    ));
+                }
+            })?;
+        owner
     };
-    // Bound the virtual stack reservation for each blocking SSH worker.
-    let thread = std::thread::Builder::new()
-        .stack_size(512 * 1024)
-        .spawn(run);
-    if let Err(error) = thread {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(error);
-    }
     Ok(Worker {
-        child,
+        _owner: owner,
         config: cfg,
         sampling,
         changes: Arc::new(changes),
@@ -421,6 +424,110 @@ fn spawn(shared: Shared, key: Key, cfg: Value, sampling: Sampling) -> io::Result
         exited: false,
         heartbeats: rx,
     })
+}
+
+// Both transports share the same bounded protocol, sampling cadence and hover cache.
+async fn monitor(
+    mut connection: Connection<'_>,
+    shared: Shared,
+    key: Key,
+    sampling: Sampling,
+    mut updates: tokio::sync::mpsc::UnboundedReceiver<Update>,
+    tx: mpsc::SyncSender<()>,
+) {
+    let mut current = sampling;
+    let mut first = true;
+    let mut lines = Vec::new();
+    let mut buf = Vec::new();
+    let mut cache = processes::Cache::default();
+    let mut pending: Option<processes::Request> = None;
+    loop {
+        // Send one fixed request on the dedicated monitoring connection.
+        let sent = Instant::now();
+        if connection
+            .exchange(current.fields.tick(), &mut lines, &mut buf)
+            .await
+            .is_err()
+        {
+            break;
+        }
+        {
+            let reading = Reading::parse(&lines, current.fields);
+            let mut s = shared.lock().unwrap();
+            let Some(series) = s.stats.get_mut(&key) else {
+                break;
+            };
+            if matches!(tx.try_send(()), Err(mpsc::TrySendError::Disconnected(_))) {
+                break;
+            }
+            if let Some(reading) = reading {
+                series.apply(reading, current.poll);
+            }
+        }
+        // The first reading only establishes a baseline for rates. Get the
+        // first usable point promptly, even on a 60-second profile.
+        let mut next = if first {
+            first = false;
+            Instant::now() + Duration::from_secs(1)
+        } else {
+            sent + current.poll.period()
+        };
+        // Defer an uncached query at most once, even on slow connections.
+        let mut just_polled = true;
+        loop {
+            if let Some(req) = &pending {
+                let metric = req.metric;
+                let now = Instant::now();
+                let cached = cache.get(metric, now);
+                let margin = match metric {
+                    processes::Metric::Cpu => Duration::from_millis(400),
+                    processes::Metric::Ram => Duration::from_millis(100),
+                };
+                if req.reply.strong_count() == 0 || !current.top.enabled(metric) {
+                    pending = None;
+                } else if cached.is_some()
+                    || just_polled
+                    || next.saturating_duration_since(now) > margin
+                {
+                    let report = if let Some(cached) = cached {
+                        cached
+                    } else {
+                        if connection
+                            .exchange(metric.tick(), &mut lines, &mut buf)
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        cache.store(metric, processes::parse(&lines), current.poll)
+                    };
+                    if let Some(reply) = req.reply.upgrade() {
+                        let _ = reply.set(report);
+                    }
+                    pending = None;
+                }
+            }
+            just_polled = false;
+            match timeout(
+                next.saturating_duration_since(Instant::now()),
+                updates.recv(),
+            )
+            .await
+            {
+                Ok(Some(Update::Top(req))) => pending = Some(req),
+                Ok(Some(Update::Configure(new))) => {
+                    // Start the new cadence promptly without a burst.
+                    if current.poll != new.poll || current.fields != new.fields {
+                        next = sent + Duration::from_secs(1);
+                    }
+                    cache.configure(new.top);
+                    current = new;
+                }
+                Err(_) => break,
+                Ok(None) => return,
+            }
+        }
+    }
 }
 #[test]
 fn splitting_or_closing_the_original_pane_keeps_only_that_connections_history() {
@@ -464,7 +571,7 @@ fn splitting_or_closing_the_original_pane_keeps_only_that_connections_history() 
 #[test]
 fn defaults_only_use_a_valid_endpoint_after_storage_load() {
     let node = json!({"host":"lab","port":2222,"username":"dev",
-        "identityFile":"untrusted","knownHostsFile":"untrusted","pollSeconds":1,
+        "builtInSsh":true,"identityFile":"untrusted","knownHostsFile":"untrusted","pollSeconds":1,
         "mount":"/backup","showUsers":true,"showCpuTop":true});
     assert!(profile(&Value::Null, "lab", &node).is_none());
     let empty = json!({"hosts":{}});

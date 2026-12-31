@@ -5,7 +5,7 @@ use std::{collections::VecDeque, time::Instant};
 
 pub type Samples = VecDeque<Sample>;
 pub const W: usize = 108;
-const _: () = assert!(W.is_multiple_of(4));
+const _: () = assert!(W.is_multiple_of(4) && W / 4 <= u32::BITS as usize);
 const H: usize = 20;
 pub const LEFT: usize = 159;
 pub const TOP: usize = 32;
@@ -36,10 +36,19 @@ pub struct Chart {
     scale: [f64; 4],
     old_scale: [f64; 4],
     palette: Option<Box<[[u32; 256]; 4]>>,
+    // Within a quarter-pixel scroll step only groups with unequal coverage
+    // in the two masks can change. Each bit covers four adjacent pixels.
+    blend_step: Option<usize>,
+    groups: [[u32; H]; 4],
 }
 
 impl Chart {
+    pub fn invalidate(&mut self) {
+        self.blend_step = None;
+    }
+
     pub fn set_samples(&mut self, data: Samples) {
+        self.invalidate();
         let mut scale = [100., 100., 1., 1.];
         for Sample { values, .. } in &data {
             for i in 2..4 {
@@ -78,6 +87,7 @@ impl Chart {
                     .zip(colors)
                     .any(|(row, c)| row[255] != 0xff000000 | c)
         }) {
+            self.invalidate();
             self.palette =
                 Some(Box::new(colors.map(|color| {
                     std::array::from_fn(|a| over(color, bg, a as u8))
@@ -118,6 +128,9 @@ impl Chart {
                 ease,
             );
         }
+        let step_to_blend = (moving && mix != 0).then_some(left);
+        let incremental = step_to_blend.is_some() && self.blend_step == step_to_blend;
+        self.blend_step = step_to_blend;
         let palette = self.palette.as_ref().unwrap();
         let mut changed = false;
         for (index, colors) in palette.iter().enumerate() {
@@ -132,7 +145,18 @@ impl Chart {
                 let blocks = line.as_chunks_mut::<4>().0;
                 let left = a[src.clone()].as_chunks::<4>().0;
                 let right = b[src].as_chunks::<4>().0;
-                for ((px, x), y) in blocks.iter_mut().zip(left).zip(right) {
+                let groups = &mut self.groups[index][row];
+                if incremental {
+                    let mut remaining = *groups;
+                    while remaining != 0 {
+                        let j = remaining.trailing_zeros() as usize;
+                        remaining &= remaining - 1;
+                        changed |= blend(&mut blocks[j], &left[j], &right[j], mix, colors);
+                    }
+                    continue;
+                }
+                *groups = 0;
+                for (j, ((px, x), y)) in blocks.iter_mut().zip(left).zip(right).enumerate() {
                     if *x == [0; 4] && (mix == 0 || *y == [0; 4]) {
                         if *px != [bg; 4] {
                             *px = [bg; 4];
@@ -140,18 +164,27 @@ impl Chart {
                         }
                         continue;
                     }
-                    for i in 0..4 {
-                        let amount =
-                            (u16::from(x[i]) * (256 - mix) + u16::from(y[i]) * mix + 128) >> 8;
-                        let next = colors[amount as usize];
-                        changed |= px[i] != next;
-                        px[i] = next;
+                    if x != y {
+                        *groups |= 1 << j;
                     }
+                    changed |= blend(px, x, y, mix, colors);
                 }
             }
         }
         changed
     }
+}
+
+#[inline]
+fn blend(px: &mut [u32; 4], x: &[u8; 4], y: &[u8; 4], mix: u16, colors: &[u32; 256]) -> bool {
+    let mut changed = false;
+    for i in 0..4 {
+        let amount = (u16::from(x[i]) * (256 - mix) + u16::from(y[i]) * mix + 128) >> 8;
+        let next = colors[amount as usize];
+        changed |= px[i] != next;
+        px[i] = next;
+    }
+    changed
 }
 
 fn rasterize(
@@ -377,6 +410,11 @@ mod tests {
                 chart.draw(time, &mut actual, 282, 0x90606060, COLORS);
                 assert!(actual == expected);
                 assert!(!chart.draw(time, &mut actual, 282, 0x90606060, COLORS));
+                // A disk or header refresh can clear the backing surface mid-step.
+                actual.fill(0);
+                chart.invalidate();
+                chart.draw(time, &mut actual, 282, 0x90606060, COLORS);
+                assert!(actual == expected);
             }
         }
     }

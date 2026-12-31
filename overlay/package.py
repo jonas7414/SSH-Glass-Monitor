@@ -17,7 +17,7 @@ for kind in ['Windows-x64','source']:
         for f in sorted(Path('evidence').glob('*.png')):
             z.write(f)
         if kind=='source':
-            for f in ['Cargo.toml','Cargo.lock','package.py',*Path('src').glob('*'),*Path('examples').glob('*.rs')]:
+            for f in ['Cargo.toml','Cargo.lock','package.py',*Path('src').glob('*'),*Path('examples').glob('*.rs'),Path('tools/Measure-SshGlass.ps1'),Path('tools/benchmark_windows.py')]:
                 z.write(f)
         else:
             z.write(exe,'bin/oxide-hud.exe')
