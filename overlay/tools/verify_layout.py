@@ -56,6 +56,15 @@ def click(x, y, *, popup=None):
     time.sleep(0.4)
 
 
+HOST = os.environ.get("OXIDETERM_VERSION", "2.6.0")
+LEGACY = HOST == "2.0.10"
+# Enable button, active row power button and active row uninstall button.
+ENABLE, DISABLE, REMOVE = {
+    "2.0.10": ((897, 519), (897, 519), (937, 519)),
+    "2.6.0": ((892, 439), (892, 469), (928, 469)),
+    "2.7.0-beta.4": ((879, 403), (879, 433), (915, 433)),
+}[HOST]
+streams = set()
 samples = []
 shells = []
 reports = []
@@ -169,6 +178,13 @@ def setup_endpoint():
         if process.command.replace("\r", "").strip() != script:
             process.exit(1)
             return
+        streams.add(process)
+        try:
+            await sample(process)
+        finally:
+            streams.discard(process)
+
+    async def sample(process):
         async for tick in process.stdin:
             request = tick.strip()
             if request in ("pc", "pm"):
@@ -249,37 +265,51 @@ def save_window(name, hwnd):
     return img
 
 
-def launch(config, first=False):
-    (DATA / "connections.json").write_text(json.dumps(config))
+def start_app():
     app = subprocess.Popen([EXE])
     time.sleep(7)
     hwnd = u.GetForegroundWindow()
     assert title(hwnd) == "OxideTerm", (app.poll(), title(hwnd))
     u.MoveWindow(hwnd, 0, 0, 1024, 720, True)
     time.sleep(1)
+    return app, hwnd
+
+
+def plugin_processes(app):
+    import psutil
+
+    return [p for p in psutil.Process(app.pid).children()
+            if p.name().lower() == "oxide-hud.exe"]
+
+
+def manager(hwnd):
+    click(29, 194)
+    time.sleep(1)
+    assert title(hwnd) == "Plugin Manager"
+
+
+def launch(config, first=False):
+    (DATA / "connections.json").write_text(json.dumps(config))
+    app, hwnd = start_app()
     if first:
         click(176, 661)
         time.sleep(1)
-        save_window("home", hwnd)
-        click(29, 194)
-        time.sleep(1)
-        save_window("manager", hwnd)
-        assert title(hwnd) == "Plugin Manager"
-        click(*{"2.0.10":(897,519),"2.7.0-beta.4":(879,403)}.get(os.environ["VERSION"], (892,439)))
+        manager(hwnd)
+        assert not plugin_processes(app) and not streams
+        save_window("disabled", hwnd)
+        click(*ENABLE)
         time.sleep(2)
         save_window("enabled", hwnd)
-        if os.environ["VERSION"]=="2.0.10":
-            click(478,46)
-            click(31,124)
-            save_window("home", hwnd)
-            click(136,145)
-        else:
-            click(442, 46)
+        click(478 if LEGACY else 442, 46)
         time.sleep(1)
     samples.clear()
+    if LEGACY:
+        click(31, 124)
+        time.sleep(1)
+        click(136, 145)
     click(427, 520)
     u.SetCursorPos(180, 610)
-    for _ in range(35):
+    for _ in range(60):
         h = u.FindWindowW("OxideGlassV1", "SSH Glass")
         if len(samples) >= 3 and h and u.IsWindowVisible(h):
             break
@@ -413,7 +443,7 @@ def verify_details(owner, card, destination, upper, lower):
         count = len(reports)
         point = (x + 28, y + dy)
         u.SetCursorPos(*point)
-        for _ in range(35):
+        for _ in range(60):
             tip = visible(caption)
             if tip:
                 left, t, r, b = rect(tip)
@@ -534,6 +564,111 @@ def split_hover(owner):
         verify_details(owner, card, destination, upper, lower)
 
 
+def local_import():
+    # Stock 2.6.0 exposes a native preview but may leave the install pending.
+    # Keep this diagnostic separate from the required directory lifecycle.
+    app, hwnd = start_app()
+    click(176, 661)
+    manager(hwnd)
+    click(649, 283)
+    time.sleep(1.4)
+    dialog = u.GetForegroundWindow()
+    name = ct.create_unicode_buffer(128)
+    u.GetClassNameW(dialog, name, len(name))
+    assert name.value == "#32770", title(dialog)
+    subprocess.run(["clip.exe"], input=str(ZIP).encode("ascii"), check=True)
+    for modifier, letter in [(18, "N"), (17, "A"), (17, "V")]:
+        type_key(modifier, ord(letter))
+    type_key(13)
+    time.sleep(2)
+    save_window("preview", hwnd)
+    assert not PLUGIN.exists() and not plugin_processes(app)
+    click(890, 345)
+    u.SetCursorPos(225, 619)
+    for _ in range(30):
+        if (PLUGIN / "bin/oxide-hud.exe").exists():
+            break
+        time.sleep(1)
+    save_window("install", hwnd)
+    before = PLUGIN.exists()
+    close(app)
+    app, hwnd = start_app()
+    manager(hwnd)
+    save_window("restart", hwnd)
+    after = (PLUGIN / "bin/oxide-hud.exe").exists()
+    close(app)
+    result = {"directory_after_install": before, "executable_after_restart": after}
+    (OUT / "import.json").write_text(json.dumps(result))
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+        print(f"**OxideTerm {HOST} local ZIP import** — {result}", file=summary)
+        if not after:
+            print("Direct import failed. Use the directory installation.", file=summary)
+            print("::warning title=Stock ZIP importer::No plugin installed after 30 s and restart")
+    log(f"Native local ZIP import {result}")
+
+
+def lifecycle(config, app, owner, hud):
+    ssh = Path(os.environ["USERPROFILE"]) / ".ssh"
+    original = {p: p.read_bytes() for p in [ssh / "id_ed25519", ssh / "known_hosts"]}
+    inspect("live", owner, hud)
+    assert len(streams) == 1 and len(samples) >= 3
+    assert samples[-1][0] - samples[-2][0] >= 2.5
+    manager(owner)
+    (child,) = plugin_processes(app)
+    tracked = child.children() + [child]
+    save_window("before-remove", owner)
+    # Switching to the manager must not stop an active sample stream.
+    count = len(samples)
+    time.sleep(4)
+    assert len(samples) > count
+    click(*DISABLE)
+    for _ in range(40):
+        if not streams and not plugin_processes(app):
+            break
+        time.sleep(0.25)
+    assert not streams and not plugin_processes(app) and not u.IsWindow(hud)
+    assert not any(p.is_running() for p in tracked)
+    assert PLUGIN.exists()
+    save_window("stopped", owner)
+    click(*DISABLE)
+    time.sleep(3)
+    save_window("resumed", owner)
+    (child,) = plugin_processes(app)
+    tracked = child.children() + [child]
+    # Re-establish a live HUD before uninstalling it via Plugin Manager.
+    click(560 if LEGACY else 365, 46)
+    time.sleep(8)
+    assert streams and title(owner) == "Loopback"
+    manager(owner)
+    click(*REMOVE)
+    for _ in range(40):
+        if not PLUGIN.exists() and not streams and not plugin_processes(app):
+            break
+        time.sleep(0.25)
+    save_window("uninstall", owner)
+    assert not PLUGIN.exists() and not streams and not plugin_processes(app)
+    assert not any(p.is_running() for p in tracked)
+    assert not u.FindWindowW("OxideGlassV1", "SSH Glass")
+    click(560 if LEGACY else 365, 46)
+    assert title(owner) == "Loopback"
+    type_key(ord("Z"))
+    time.sleep(1)
+    assert any("z" in shell for shell in shells), "SSH terminal lost during uninstall"
+    close(app)
+    app, hwnd = start_app()
+    manager(hwnd)
+    save_window("removed-restart", hwnd)
+    assert not plugin_processes(app) and not streams and not PLUGIN.exists()
+    assert not u.FindWindowW("OxideGlassV1", "SSH Glass")
+    saved = json.loads((DATA / "connections.json").read_text(encoding="utf-8"))
+    expected = config["connections"][0]
+    assert any(all(c[k] == expected[k] for k in ("id", "name", "host", "username", "port"))
+               for c in saved["connections"])
+    assert all(p.read_bytes() == before for p, before in original.items())
+    close(app)
+    log(f"{HOST}: live SSH, disable, resume, uninstall and restart passed. Terminal, profile, key and trust file preserved.")
+
+
 def test():
     from PIL import ImageChops
 
@@ -552,6 +687,9 @@ def test():
         "onboardingDisclaimerAccepted": True,
     }
     (DATA / "settings.json").write_text(json.dumps({"version": 1, "settings": settings}))
+    if "--import" in sys.argv:
+        local_import()
+        return
     config = setup_endpoint()
     if DETAILS:
         host = {key: config["connections"][0][key] for key in ("host", "port", "username")}
@@ -562,19 +700,74 @@ def test():
     with ZipFile(ZIP) as archive:
         archive.extractall(PLUGIN)
     app, owner, hud = launch(config, True)
-    log('Connected')
-    click(29, 194)
-    time.sleep(1)
-    save_window('error',owner)
-    if title(owner)=='Plugin Manager':
-        click(928,469)
-        time.sleep(1)
-        save_window('uninstall',owner)
-        log(f"Removed = {not PLUGIN.exists()}")
+    if "--lifecycle" in sys.argv:
+        lifecycle(config, app, owner, hud)
+        return
+    split_hover(owner)
     close(app)
+    if DETAILS:
+        return
+    app, owner, hud = launch(config)
+    original = inspect("default", owner, hud)
+    u.MoveWindow(owner, 48, 52, 840, 586, True)
+    inspect("compact", owner, hud)
+    resize_desktop(owner, hud)
+    assert inspect("back", owner, hud, False) == original
+    l, t, r, b = original
+    drag(r - 25, t + 17, -130, 171)
+    moved = inspect("moved", owner, hud)
+    assert abs(moved[0] - l + 130) < 3 and abs(moved[1] - t - 171) < 3
+    drag(moved[0] + 7, moved[3] - 6, -88, 45)
+    custom = inspect("resized", owner, hud)
+    assert custom[2] - custom[0] >= r - l + 80 and custom[1:3] == moved[1:3]
+    a = ImageGrab.grab(include_layered_windows=True).crop(custom)
+    count = len(samples)
+    time.sleep(7)
+    assert len(samples) >= count + 2 and rect(hud) == custom
+    diff = ImageChops.difference(a, ImageGrab.grab(include_layered_windows=True).crop(custom))
+    assert diff.crop((66, 45, 182, 148)).getbbox() and diff.crop((210, 45, 350, 148)).getbbox()
+    (OUT / "polls.json").write_text(json.dumps(samples, indent=2))
+    close(app)
+    app, owner, hud = launch(config)
+    assert inspect("restored", owner, hud) == custom
+    close(app)
+    # Same profile name and account, new endpoint. Nothing else changes.
+    config["connections"][0]["port"] += 1
+    app, owner, hud = launch(config)
+    assert inspect("other", owner, hud) == original
+    drag(l + 7, b - 6, 52, -26)
+    smaller = inspect("smaller", owner, hud)
+    assert smaller[2] - smaller[0] == 230
+    drag(smaller[2] - 25, smaller[1] + 17, 50, 92)
+    second = inspect("limit", owner, hud)
+    assert second[2] == original[2] and second[1] > original[1]
+    time.sleep(3)
+    close(app)
+    app, owner, hud = launch(config)
+    assert inspect("second", owner, hud) == second
+    u.SetCursorPos(second[2] - 21, second[1] + 14)
+    time.sleep(0.2)
+    u.mouse_event(8, 0, 0, 0, 0)
+    time.sleep(0.1)
+    u.mouse_event(16, 0, 0, 0, 0)
+    u.SetCursorPos(166, 610)
+    assert inspect("reset", owner, hud) == original
+    time.sleep(3)
+    close(app)
+    config["connections"][0]["port"] -= 1
+    app, owner, hud = launch(config)
+    assert inspect("again", owner, hud) == custom
+    close(app)
+    log(
+        "PASS: split hover, click-through, toolbar clearance, move, resize, live polls, restart, port isolation and reset"
+    )
+
+
 def summarize(layouts):
+    if not layouts:
+        return
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-        print("### Measured card layout in installed OxideTerm 2.6.0", file=summary)
+        print(f"### Measured card layout in installed OxideTerm {HOST}", file=summary)
         print("| Stage | SSH port | Display | Window | Card (x, y, w, h) | Right margin |", file=summary)
         print("| --- | --- | --- | --- | --- | --- |", file=summary)
         for k, d in layouts.items():

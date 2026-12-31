@@ -20,6 +20,7 @@ jobs:
             digest: 7b5c1b3784c4a8fe7461450e403c66b135b955da463fa148e003d3e27852a443
     env:
       VERSION: ${{ matrix.version }}
+      OXIDETERM_VERSION: ${{ matrix.version }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -38,14 +39,14 @@ jobs:
           Invoke-WebRequest "https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.21/$name" -OutFile "dist/$name"
           if ((Get-FileHash "dist/$name").Hash -ne 'c3a87b81c29b0ae3036cce5f017fba9db0bbdef21e72ddb134fa07a431b75380') { throw 'Digest mismatch' }
           python -m pip install --quiet pillow asyncssh psutil pywin32
-          python -u overlay/tools/verify_layout.py
-      - name: Inspect home
+          python -u overlay/tools/verify_layout.py --lifecycle
+      - name: Inspect stopped
         if: always()
         shell: python
         run: |
           import base64, pathlib,io
           from PIL import Image
-          name='home'
+          name='stopped'
           path=pathlib.Path('evidence',name+'.png')
           if path.exists():
               out=io.BytesIO()
@@ -53,13 +54,13 @@ jobs:
               data=base64.b64encode(out.getvalue()).decode()
               for i in range(0,len(data),3984):
                   print(f"::notice title=Screen-{name}-{i}::{data[i:i+3984]}")
-      - name: Inspect manager
+      - name: Inspect resumed
         if: always()
         shell: python
         run: |
           import base64, pathlib,io
           from PIL import Image
-          name='manager'
+          name='resumed'
           path=pathlib.Path('evidence',name+'.png')
           if path.exists():
               out=io.BytesIO()
