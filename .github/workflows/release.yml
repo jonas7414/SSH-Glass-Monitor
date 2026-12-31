@@ -5,13 +5,18 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      stage_draft:
+        description: Create an unpublished release draft after all checks pass on main
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   windows:
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -35,12 +40,21 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           cargo +stable fmt --check
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            overlay/target
+          key: windows-msvc-v2-${{ hashFiles('overlay/Cargo.lock') }}
+          restore-keys: |
+            windows-msvc-v2-
+            layout-260-v1-
       - name: Check Windows lints
         working-directory: overlay
         shell: bash
         run: |
           set -o pipefail
-          cargo +stable clippy --locked --message-format short --bin oxide-hud -- -D warnings 2>&1 | tee "$RUNNER_TEMP/lints.log" || {
+          cargo +stable clippy --locked --message-format short --all-targets -- -D warnings 2>&1 | tee "$RUNNER_TEMP/lints.log" || {
             grep -E 'error(:|\[)' "$RUNNER_TEMP/lints.log" | head -10 | while IFS= read -r line; do
               echo "::error title=Clippy::$line"
             done
@@ -61,21 +75,40 @@ jobs:
         working-directory: overlay
         shell: bash
         run: |
-          cargo +stable build --locked --release --target x86_64-pc-windows-msvc
-          python package.py target/x86_64-pc-windows-msvc/release/oxide-hud.exe
+          cargo +stable build --locked --release
+          python package.py target/release/oxide-hud.exe
       - uses: actions/upload-artifact@v4
         with:
           name: ssh-glass
           path: dist/SSH-Glass-*
           if-no-files-found: error
 
-  publish:
-    if: startsWith(github.ref, 'refs/tags/v') && github.event_name != 'pull_request'
+  desktop:
+    needs: windows
+    uses: ./.github/workflows/windows-layout.yml
+
+  source:
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ssh-glass
+      - name: Verify and test the extracted source ZIP on Linux
+        run: |
+          sha256sum -c *.sha256
+          unzip -q 'SSH-Glass-*-source.zip' -d source
+          cd source
+          cargo test --locked
+          cp THIRD_PARTY_NOTICES.txt ../packaged.txt
+          python3 tools/notices.py
+          cmp ../packaged.txt THIRD_PARTY_NOTICES.txt
+
+  catalog:
     needs: windows
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -86,10 +119,6 @@ jobs:
           ref: 715d51f336e8064e77fd4dec40b1100e24251e44
           path: .catalog
           persist-credentials: false
-          sparse-checkout: |
-            scripts
-            catalog
-            registry
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -101,13 +130,61 @@ jobs:
         run: |
           (cd dist && sha256sum -c *.sha256)
           npm --prefix .catalog ci --ignore-scripts
+          version=$(jq -r .version overlay/plugin.json)
+          cp -r overlay .catalog/plugins/io.github.oxide-hud
+          node .catalog/scripts/release-plugin.mjs prepare .catalog/plugins/io.github.oxide-hud
+          diff <(jq -S . overlay/plugin.json) <(jq -S . .catalog/plugins/io.github.oxide-hud/plugin.json)
           node .catalog/scripts/release-plugin.mjs entry overlay \
-            --release-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" \
-            --package "x86_64-pc-windows-msvc=dist/SSH-Glass-${GITHUB_REF_NAME#v}-Windows-x64.zip" \
+            --release-url "https://github.com/$GITHUB_REPOSITORY/releases/download/v$version" \
+            --package "x86_64-pc-windows-msvc=dist/SSH-Glass-$version-Windows-x64.zip" \
             --output dist/catalog-entry.json
-      - name: Publish preview
+          python3 overlay/tools/catalog.py dist/catalog-entry.json
+          cd .catalog
+          node scripts/catalog.mjs import ../dist/catalog-entry.json
+          REGISTRY_BASE_REF="$(git rev-parse HEAD)" npm run check
+          npm test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: catalog
+          path: dist/catalog-entry.json
+          if-no-files-found: error
+
+  draft:
+    if: github.event_name == 'workflow_dispatch' && inputs.stage_draft && github.ref == 'refs/heads/main'
+    needs: [desktop, source, catalog]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ssh-glass
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: catalog
+          path: dist
+      - name: Stage and re-download verified assets without publishing or creating a tag
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --prerelease \
-            --title "SSH Glass Monitor $GITHUB_REF_NAME" --notes-file RELEASE.md
+          set -euo pipefail
+          tag=v$(jq -r .version overlay/plugin.json)
+          (cd dist && sha256sum -c *.sha256)
+          gh release create "$tag" dist/* --draft --target "$GITHUB_SHA" \
+            --title "SSH Glass Monitor $tag" --notes-file RELEASE.md
+          gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$tag\")" > draft.json
+          jq -e --arg sha "$GITHUB_SHA" '.draft and (.prerelease | not) and .target_commitish == $sha and (.assets | length == 5)' draft.json
+          mkdir checked
+          for path in dist/*; do
+            name=$(basename "$path")
+            asset=$(jq -er --arg n "$name" '.assets[] | select(.name == $n) | .id' draft.json)
+            gh api "repos/$GITHUB_REPOSITORY/releases/assets/$asset" -H 'Accept: application/octet-stream' > "checked/$name"
+            cmp "$path" "checked/$name"
+          done
+          (cd checked && sha256sum -c *.sha256)
+          echo "Draft verified. Confirm repository release immutability before publishing." >> "$GITHUB_STEP_SUMMARY"

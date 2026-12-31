@@ -1,6 +1,8 @@
 use super::*;
 use sampler::{Backend, Health};
 use std::collections::BTreeMap;
+const ROUTE_WARNING: &str =
+    "Direct SSH paused. Check jump hosts, proxy rules, Include or Match, then retry.";
 const PAGE_SIZE: usize = 8;
 const MAX_SAVED: usize = 100;
 const TAB: &str = "glass-settings";
@@ -150,6 +152,7 @@ pub struct Settings {
     layout: Layout,
     pub saved: Value,
     hosts: BTreeMap<String, Value>,
+    roots: HashSet<String>,
     selected: String,
     draft: Value,
     opacity: u64,
@@ -192,7 +195,7 @@ impl Settings {
             PANEL,
             json!({"kind":"form","title":"SSH Glass","sections":[{"id":"glass","controls":[
                {"kind":"row","children":[{"kind":"button","id":"open","label":"Settings","icon":"settings","variant":"outline","size":"small"}]},
-               {"kind":"markdown","text":"Monitoring starts automatically on visible SSH terminals. Drag the six dots to move or the lower-left corner to resize. Each server remembers its layout. Right-click the dots to reset."}
+               {"kind":"markdown","text":"Visible SSH terminals start a separate direct SSH login. Sampling continues in background tabs. Use Stop in Settings to disconnect the monitor. Drag the six dots to move or the lower-left corner to resize. Each server remembers its layout. Right-click the dots to reset."}
             ]}]}),
         )?;
         self.render()?;
@@ -254,7 +257,8 @@ impl Settings {
             );
             if *name == self.selected {
                 self.monitor_changed = true;
-                if health == Health::Unavailable && self.pending.is_none() {
+                if matches!(health, Health::Unavailable | Health::Blocked) && self.pending.is_none()
+                {
                     self.notice.clear();
                 }
             }
@@ -337,6 +341,7 @@ impl Settings {
     }
     pub fn refresh(&mut self, tree: &Value) -> io::Result<()> {
         let valid = resolve(tree);
+        let mut roots = HashSet::new();
         let hosts = tree
             .as_array()
             .into_iter()
@@ -346,13 +351,24 @@ impl Settings {
                 if !valid.contains_key(name) {
                     return None;
                 }
-                Some((name.to_owned(), sampler::endpoint(node)?))
+                let endpoint = sampler::endpoint(node)?;
+                if route::root(node) {
+                    roots.insert(name.to_owned());
+                }
+                Some((name.to_owned(), endpoint))
             })
             .take(128)
             .collect();
         let mut dirty = std::mem::take(&mut self.monitor_changed);
         if dirty && self.scan.is_none() {
             self.update_disks();
+        }
+        if self.roots != roots {
+            self.roots = roots;
+            if !self.roots.contains(&self.selected) {
+                self.scan = None;
+            }
+            dirty = true;
         }
         if self.hosts != hosts {
             self.hosts = hosts;
@@ -525,6 +541,7 @@ impl Settings {
                     "neutral",
                     "Show the SSH terminal to start monitoring.",
                 ),
+                Health::Blocked => ("Route blocked", "warning", ROUTE_WARNING),
                 Health::Unavailable => (
                     "No data",
                     "warning",
@@ -553,7 +570,9 @@ impl Settings {
             );
         }
         items.push(json!({"kind":"spacer"}));
-        if monitor.is_some_and(|m| m.health == Health::Unavailable) && !stopped {
+        if monitor.is_some_and(|m| matches!(m.health, Health::Unavailable | Health::Blocked))
+            && !stopped
+        {
             items.push(json!({"kind":"button","id":"retry","label":"Retry","value":self.selected,
                 "icon":"refresh-cw","variant":"outline","size":"small","disabled":self.pending.is_some()}));
         }
@@ -618,6 +637,10 @@ impl Settings {
                     "value":builtin,"disabled":busy}
             ]
         });
+        connection["children"].as_array_mut().unwrap().push(json!({
+            "kind":"markdown",
+            "text":"Automatic monitoring opens a separate direct SSH login, even after switching tabs. Stop ends monitoring. Jump hosts and proxies are unsupported."
+        }));
         if builtin {
             connection["children"].as_array_mut().unwrap().push(json!({
                 "kind":"markdown",
@@ -632,7 +655,7 @@ impl Settings {
         if live_disks.is_none() || self.scan.is_some() {
             actions.push(
                 json!({"kind":"button","id":"scan","label":"Load disks","variant":"outline",
-                "icon":"refresh-cw","size":"small","disabled":busy,"loading":self.scan.is_some()}),
+                "icon":"refresh-cw","size":"small","disabled":busy || !self.roots.contains(&self.selected) || self.monitors.get(&self.selected).is_some_and(|m|m.health == Health::Blocked),"loading":self.scan.is_some()}),
             );
         }
         actions.push(
@@ -791,7 +814,7 @@ impl Settings {
         match (p["type"].as_str().unwrap_or(""), id) {
             ("click", "retry") if value == self.selected => {
                 if let Some(m) = self.monitors.get_mut(value)
-                    && m.health == Health::Unavailable
+                    && matches!(m.health, Health::Unavailable | Health::Blocked)
                     && self.saved["stopped"].get(value).is_none()
                 {
                     self.retry = Some(m.key.clone());
@@ -843,11 +866,27 @@ impl Settings {
                 return Ok(());
             }
             ("click", "scan") if self.draft.is_object() && self.scan.is_none() => {
-                self.scan = sampler::Scan::begin(&self.draft).ok();
-                self.notice = if self.scan.is_some() {
-                    "Reading mount points…"
+                let scan = if self.roots.contains(&self.selected)
+                    && self
+                        .hosts
+                        .get(&self.selected)
+                        .is_some_and(|n| sampler::matches(n, &self.draft))
+                    && self
+                        .monitors
+                        .get(&self.selected)
+                        .is_none_or(|m| m.health != Health::Blocked)
+                {
+                    sampler::Scan::begin(&self.draft, &self.selected)
                 } else {
-                    "Unable to start OpenSSH. Check the client and file paths."
+                    Err(io::ErrorKind::PermissionDenied.into())
+                };
+                self.notice = match scan {
+                    Ok(scan) => {
+                        self.scan = Some(scan);
+                        "Reading mount points…"
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::PermissionDenied => ROUTE_WARNING,
+                    Err(_) => "Unable to start OpenSSH. Check the client and file paths.",
                 }
                 .into();
             }
@@ -1405,6 +1444,26 @@ mod tests {
         }
         assert_eq!(s.retry, Some(key));
         assert!(s.pending.is_none());
+    }
+
+    #[test]
+    fn jump_host_cannot_scan_disks_even_with_a_direct_ui_event() {
+        let mut s = Settings::default();
+        s.response("load-glass", &json!({"status":"ok","value":null}))
+            .unwrap();
+        let tree = json!([{"label":"lab","id":"n","connectionId":"c","connectionState":"active",
+            "host":"lab.invalid","port":22,"username":"dev","terminalIds":["1"],"parentId":"gateway"}]);
+        let shared = Shared::default();
+        let mut workers = sampler::Workers::default();
+        update_monitors(&mut s, &shared, &mut workers, &tree).unwrap();
+        assert_eq!(s.status_bar()["children"][0]["label"], "Route blocked");
+        s.event(
+            &json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,
+            "type":"click","controlId":"scan"}}),
+        )
+        .unwrap();
+        assert!(s.scan.is_none());
+        assert_eq!(s.notice, ROUTE_WARNING);
     }
 
     #[test]

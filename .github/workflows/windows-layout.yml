@@ -1,14 +1,39 @@
-name: Windows layout on installed OxideTerm 2.6.0
+name: Installed OxideTerm on Windows x64
 on:
-  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
   desktop:
+    name: ${{ matrix.version }} / ${{ matrix.test }}
     runs-on: windows-2022
-    timeout-minutes: 8
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: '2.0.10'
+            test: lifecycle
+            digest: 267086808134ca988433a509898ea0a5ce41d1a60bb075a339bf13fafba4dce3
+          - version: '2.7.0-beta.4'
+            test: lifecycle
+            digest: 8646b1e3c2bf8f305aaab2e1a1974fabf04c15d69532d88bf84d0285ed2849cc
+          - version: '2.6.0'
+            test: lifecycle
+            digest: &stable 7b5c1b3784c4a8fe7461450e403c66b135b955da463fa148e003d3e27852a443
+          - version: '2.6.0'
+            test: layout
+            digest: *stable
+          - version: '2.6.0'
+            test: details
+            digest: *stable
+          - version: '2.6.0'
+            test: import
+            digest: *stable
+    env:
+      OXIDETERM_VERSION: ${{ matrix.version }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -16,47 +41,32 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - uses: actions/cache/restore@v4
-        id: cache
+      - uses: actions/download-artifact@v4
         with:
-          path: |
-            ~/.cargo/registry
-            overlay/target
-          key: layout-260-v1-${{ hashFiles('overlay/Cargo.lock') }}
-      - name: Build and package SSH Glass
-        working-directory: overlay
-        run: |
-          rustup toolchain install stable --profile minimal
-          cargo +stable build --release --locked
-          if ($LASTEXITCODE) { throw "Windows build failed" }
-          python package.py target/release/oxide-hud.exe
-      - uses: actions/cache/save@v4
-        if: steps.cache.outputs.cache-hit != 'true'
-        with:
-          path: |
-            ~/.cargo/registry
-            overlay/target
-          key: ${{ steps.cache.outputs.cache-primary-key }}
-      - name: Install official OxideTerm for Windows x64
+          name: ssh-glass
+          path: dist
+      - name: Verify candidate hashes
+        working-directory: dist
+        shell: bash
+        run: sha256sum -c *.sha256
+      - name: Install stock OxideTerm for Windows x64
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          function Save-VerifiedFile($Url, $Name, $Digest) {
-            Invoke-WebRequest -Uri $Url -OutFile $Name
-            if ((Get-FileHash -Algorithm SHA256 $Name).Hash -ne $Digest) { throw "Mismatched digest for $Name" }
-          }
-          Save-VerifiedFile 'https://github.com/AnalyseDeCircuit/oxideterm/releases/download/v2.6.0/OxideTerm_2.6.0_windows_x64-setup.exe' setup.exe '7b5c1b3784c4a8fe7461450e403c66b135b955da463fa148e003d3e27852a443'
+          $v = $env:OXIDETERM_VERSION
+          Invoke-WebRequest "https://github.com/AnalyseDeCircuit/oxideterm/releases/download/v$v/OxideTerm_$($v)_windows_x64-setup.exe" -OutFile setup.exe
+          if ((Get-FileHash setup.exe).Hash -ne '${{ matrix.digest }}') { throw 'Installer digest mismatch' }
           $p = Start-Process -FilePath .\setup.exe -ArgumentList '/S' -Wait -PassThru
           if ($p.ExitCode) { throw "NSIS exited with $($p.ExitCode)" }
           $exe = Join-Path $env:LOCALAPPDATA 'Programs\OxideTerm\oxideterm-native.exe'
           $hash = (Get-FileHash $exe).Hash
-          Write-Host "::notice title=Installer::Official 2.6.0 x64 installed. EXE SHA256 $hash"
+          Write-Host "::notice title=Installer::Official $v x64 installed. EXE SHA256 $hash"
           python -m pip install --quiet pillow asyncssh psutil pywin32
-      - name: Verify layout, resizing, SSH polling and persistence
-        run: python -u overlay/tools/verify_layout.py
+      - name: Exercise installed application
+        run: python -u overlay/tools/verify_layout.py --${{ matrix.test }}
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-layout
+          name: desktop-${{ matrix.version }}-${{ matrix.test }}
           path: evidence/
           retention-days: 14

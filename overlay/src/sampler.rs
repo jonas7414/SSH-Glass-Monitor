@@ -43,6 +43,7 @@ pub struct Workers {
     // An unconfigured host with no usable SSH key must not be retried
     // on every tree refresh. A new connection or explicit save can try again.
     unconfirmed: HashSet<Key>,
+    blocked: HashSet<Key>,
     // Compatibility decisions are scoped to this connection and its transport
     // settings. Never persist a fallback or share it between SSH sessions.
     fallback: HashMap<Key, Value>,
@@ -67,10 +68,14 @@ pub enum Health {
     Starting,
     Live(Backend),
     Unavailable,
+    Blocked,
 }
 
 impl Workers {
     pub fn health(&self, key: &Key, series: Option<&Series>) -> Health {
+        if self.blocked.contains(key) {
+            return Health::Blocked;
+        }
         let Some(w) = self.live.get(key) else {
             return if self.unconfirmed.contains(key) {
                 Health::Unavailable
@@ -94,6 +99,7 @@ impl Workers {
     // A manual retry still has to pass the ordinary visibility, endpoint
     // and SSH checks on the next tree update.
     pub fn retry(&mut self, key: &Key) {
+        self.blocked.remove(key);
         self.unconfirmed.remove(key);
         self.fallback.remove(key);
         self.live.remove(key);
@@ -165,6 +171,7 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
     let Workers {
         live: workers,
         unconfirmed,
+        blocked,
         fallback,
         runtime,
     } = pool;
@@ -183,6 +190,11 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
         let Some(mut transport) = profile(cfg, name, node) else {
             return false;
         };
+        if !route::root(node) {
+            // Retain the settings entry but drop the worker and its history.
+            blocked.insert(k.clone());
+            return true;
+        }
         let sampling = Sampling {
             poll: PollInterval::for_host(&transport),
             fields: details::Fields::for_host(&transport),
@@ -202,7 +214,8 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
         configs.insert(k.clone(), (transport, sampling, automatic));
         true
     });
-    let mut visible = HashSet::new();
+    let mut visible = HashMap::new();
+    blocked.retain(|key| targets.values().any(|target| target == key));
     {
         let mut s = shared.lock().unwrap();
         s.alpha = (cfg["opacity"].as_u64().unwrap_or(65).clamp(10, 100) * 255 / 100) as u8;
@@ -210,7 +223,7 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
         s.titles.set_tree(tree);
         for name in s.titles.visible_profiles() {
             if let Some(key) = targets.get(name) {
-                visible.insert(key.clone());
+                visible.insert(key.clone(), name.to_owned());
             }
         }
         s.targets = targets;
@@ -255,12 +268,21 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
         w.last.elapsed() < w.sampling.poll.worker_timeout()
     });
     unconfirmed.retain(|key| configs.get(key).is_some_and(|(_, _, auto)| *auto));
-    for key in visible {
-        if workers.contains_key(&key) {
+    for (key, name) in visible {
+        if workers.contains_key(&key) || blocked.contains(&key) {
             continue;
         }
         let (transport, sampling, automatic) = configs.remove(&key).unwrap();
         if automatic && !unconfirmed.insert(key.clone()) {
+            continue;
+        }
+        // Only check files before opening a transport, including fallback.
+        // A blocked route stays paused until Retry or a new session.
+        if !route::direct(&transport, &name) {
+            blocked.insert(key.clone());
+            unconfirmed.remove(&key);
+            fallback.remove(&key);
+            shared.lock().unwrap().stats.remove(&key);
             continue;
         }
         // Reserve a history only for an actual sampler. Inactive profiles
@@ -601,7 +623,7 @@ fn splitting_or_closing_the_original_pane_keeps_only_that_connections_history() 
     let mut workers = Workers::default();
     let cfg = json!({"hosts":{"lab":{"host":"localhost","port":22,"username":"dev"}}});
     let mut node = json!({
-        "label":"lab","id":"node-1","connectionId":"conn-1","connectionState":"active",
+        "label":"lab","id":"node-1","connectionId":"conn-1","connectionState":"active","parentId":null,
         "host":"localhost","port":22,"username":"dev","terminalIds":["1"]
     });
     // The monitor is already running in a hidden tab. No login is needed.
@@ -663,7 +685,7 @@ fn defaults_only_use_a_valid_endpoint_after_storage_load() {
 fn compatibility_choice_is_scoped_to_the_connection_and_transport() {
     let shared = Shared::default();
     let mut pool = Workers::default();
-    let mut tree = json!([{"label":"lab","id":"n","connectionId":"c","connectionState":"active",
+    let mut tree = json!([{"label":"lab","id":"n","connectionId":"c","connectionState":"active","parentId":null,
         "host":"lab.invalid","port":22,"username":"dev","terminalIds":["1"]}]);
     let auto = endpoint(&tree[0]).unwrap();
     let key = resolve(&tree)["lab"].clone();
@@ -718,7 +740,7 @@ fn auto_monitor_respects_visibility_stop_and_new_connection_ids() {
     let shared = Shared::default();
     let mut pool = Workers::default();
     let mut cfg = json!({"hosts":{},"opacity":85});
-    let mut node = json!({"label":"lab","id":"n","connectionId":"c","connectionState":"active",
+    let mut node = json!({"label":"lab","id":"n","connectionId":"c","connectionState":"active","parentId":null,
         "host":"localhost","port":22,"username":"dev","terminalIds":["1"]});
     sync(&shared, &mut pool, &json!([node]), &cfg);
     let key = shared.lock().unwrap().targets["lab"].clone();
@@ -849,7 +871,10 @@ impl Drop for Scan {
     }
 }
 impl Scan {
-    pub fn begin(cfg: &Value) -> io::Result<Self> {
+    pub fn begin(cfg: &Value, name: &str) -> io::Result<Self> {
+        if !route::direct(cfg, name) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let mut child=ssh(cfg)?.arg(r#"LC_ALL=C df -P -k | awk 'NR>1 && ($1 ~ /^\/dev\// || $6=="/"){print substr($0,index($0," "$6)+1)}'"#)
         .stdin(Stdio::null()).stderr(Stdio::null()).stdout(Stdio::piped()).spawn()?;
         let output = child.stdout.take().unwrap();
@@ -889,4 +914,32 @@ impl Scan {
             _ => Some(vec![]),
         }
     }
+}
+
+#[test]
+fn jump_host_blocks_default_saved_retry_and_fallback() {
+    let shared = Shared::default();
+    shared
+        .lock()
+        .unwrap()
+        .titles
+        .set_windows(vec!["lab".into()]);
+    let tree = json!([{"label":"lab","id":"n","connectionId":"c","connectionState":"active",
+        "host":"lab.invalid","port":22,"username":"dev","terminalIds":["1"],"parentId":"jump"}]);
+    let key = resolve(&tree)["lab"].clone();
+    let mut pool = Workers::default();
+    let mut cfg = json!({"hosts":{}});
+    for builtin in [true, false] {
+        pool.retry(&key);
+        pool.fallback
+            .insert(key.clone(), endpoint(&tree[0]).unwrap());
+        sync(&shared, &mut pool, &tree, &cfg);
+        assert!(pool.health(&key, None) == Health::Blocked);
+        assert!(pool.live.is_empty() && pool.fallback.is_empty() && pool.runtime.is_none());
+        assert!(shared.lock().unwrap().stats.is_empty());
+        cfg["hosts"]["lab"] = endpoint(&tree[0]).unwrap();
+        cfg["hosts"]["lab"]["builtInSsh"] = json!(!builtin);
+    }
+    sync(&shared, &mut pool, &json!([]), &cfg);
+    assert!(pool.blocked.is_empty());
 }

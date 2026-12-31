@@ -1,7 +1,7 @@
 {
   "id": "io.github.oxide-hud",
   "name": "SSH Glass Monitor",
-  "version": "0.2.21",
+  "version": "0.2.22",
   "license": "MIT",
   "description": "Monitor Linux terminals in a click-through overlay using built-in SSH with automatic Windows OpenSSH fallback.",
   "engines": {

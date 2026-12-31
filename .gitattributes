@@ -1,0 +1,2 @@
+overlay/src/sample.sh text eol=lf
+overlay/THIRD_PARTY_NOTICES.txt text eol=lf
