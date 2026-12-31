@@ -3,7 +3,7 @@ use std::process::{Child, Command, Stdio};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt},
     runtime::Runtime,
-    sync::mpsc::UnboundedSender,
+    sync::{mpsc::UnboundedSender, watch},
     time::timeout,
 };
 #[derive(Clone, Copy, PartialEq)]
@@ -58,8 +58,12 @@ pub enum Backend {
     Fallback,
 }
 
+// A worker has a single producer. Invalid and NeedsOpenSsh are terminal
+// states, so the last value must remain readable even after sender drop.
+#[derive(Clone, Copy)]
 enum Progress {
-    Sample,
+    Starting(Instant),
+    Sample(Instant, PollInterval),
     Invalid,
     NeedsOpenSsh,
 }
@@ -152,10 +156,9 @@ struct Worker {
     config: Value,
     sampling: Sampling,
     changes: Arc<UnboundedSender<Update>>,
-    last: Instant,
     confirmed: bool,
     exited: bool,
-    heartbeats: mpsc::Receiver<Progress>,
+    heartbeats: watch::Receiver<Progress>,
 }
 pub(super) fn matches(node: &Value, cfg: &Value) -> bool {
     ["host", "username"].iter().all(|&k| {
@@ -271,29 +274,32 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
         if transport != &w.config {
             return false;
         }
-        loop {
-            match w.heartbeats.try_recv() {
-                Ok(Progress::NeedsOpenSsh) => {
-                    // Replace the failed attempt through the normal visibility gate
-                    // below. An automatic profile gets exactly one fallback attempt.
-                    fallback.insert(key.clone(), transport.clone());
-                    unconfirmed.remove(key);
+        // Check for closure first. A closed channel still owns the final state.
+        w.exited = w.heartbeats.has_changed().is_err();
+        match *w.heartbeats.borrow() {
+            Progress::NeedsOpenSsh => {
+                fallback.insert(key.clone(), transport.clone());
+                unconfirmed.remove(key);
+                return false;
+            }
+            Progress::Invalid => {
+                invalid.insert(key.clone());
+                return false;
+            }
+            Progress::Sample(at, poll) => {
+                unconfirmed.remove(key);
+                w.confirmed = true;
+                // Check the interval that produced this point. Configure wakes
+                // the worker promptly, but only a real point renews its lease.
+                if at.elapsed() >= poll.worker_timeout() {
                     return false;
                 }
-                Ok(Progress::Invalid) => {
+            }
+            Progress::Starting(at) => {
+                if at.elapsed() >= Duration::from_secs(16) {
                     invalid.insert(key.clone());
                     return false;
                 }
-                Ok(Progress::Sample) => {
-                    unconfirmed.remove(key);
-                    w.confirmed = true;
-                    w.last = Instant::now();
-                }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    w.exited = true;
-                    break;
-                }
-                Err(mpsc::TryRecvError::Empty) => break,
             }
         }
         if unconfirmed.contains(key) && w.exited {
@@ -306,13 +312,7 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
             }
             w.sampling = *sampling;
         }
-        // Initial samples are one second apart even at a 60 s poll interval.
-        // A settings edit or an incomplete reply cannot renew this deadline.
-        if !w.confirmed && w.last.elapsed() >= Duration::from_secs(16) {
-            invalid.insert(key.clone());
-            return false;
-        }
-        !w.confirmed || w.last.elapsed() < w.sampling.poll.worker_timeout()
+        true
     });
     unconfirmed.retain(|key| configs.get(key).is_some_and(|(_, _, auto)| *auto));
     for (key, name) in visible {
@@ -474,7 +474,7 @@ fn spawn(
     backend: Backend,
 ) -> io::Result<Worker> {
     let (changes, updates) = tokio::sync::mpsc::unbounded_channel();
-    let (tx, rx) = mpsc::sync_channel(2);
+    let (tx, rx) = watch::channel(Progress::Starting(Instant::now()));
     let script = include_str!("sample.sh").replace("\r\n", "\n");
     let owner = if backend == Backend::BuiltIn {
         // One event loop for every built-in monitor, even across different hosts.
@@ -494,7 +494,7 @@ fn spawn(
                 match timeout(Duration::from_secs(12), builtin::connect(&profile, &script)).await {
                     Ok(Ok(connected)) => connected,
                     Ok(Err(builtin::Failure::Unsupported)) => {
-                        let _ = tx.try_send(Progress::NeedsOpenSsh);
+                        let _ = tx.send(Progress::NeedsOpenSsh);
                         return;
                     }
                     Ok(Err(builtin::Failure::Stop)) | Err(_) => return,
@@ -551,7 +551,6 @@ fn spawn(
         config: cfg,
         sampling,
         changes: Arc::new(changes),
-        last: Instant::now(),
         confirmed: false,
         exited: false,
         heartbeats: rx,
@@ -565,7 +564,7 @@ async fn monitor(
     key: Key,
     sampling: Sampling,
     mut updates: tokio::sync::mpsc::UnboundedReceiver<Update>,
-    tx: mpsc::SyncSender<Progress>,
+    tx: watch::Sender<Progress>,
 ) {
     let mut current = sampling;
     let mut first = true;
@@ -597,16 +596,16 @@ async fn monitor(
                 .is_some()
             {
                 misses = 0;
-                if matches!(
-                    tx.try_send(Progress::Sample),
-                    Err(mpsc::TrySendError::Disconnected(_))
-                ) {
+                if tx
+                    .send(Progress::Sample(Instant::now(), current.poll))
+                    .is_err()
+                {
                     break;
                 }
             } else {
                 misses += 1;
                 if misses >= 3 {
-                    let _ = tx.try_send(Progress::Invalid);
+                    let _ = tx.send(Progress::Invalid);
                     break;
                 }
             }
@@ -1043,7 +1042,8 @@ mod regressions {
                 .build()
                 .unwrap();
             let (changes, _rx) = tokio::sync::mpsc::unbounded_channel();
-            let (_tx, heartbeats) = mpsc::sync_channel(1);
+            let (_tx, heartbeats) =
+                watch::channel(Progress::Sample(Instant::now(), PollInterval::default()));
             pool.live.insert(
                 key.clone(),
                 Worker {
@@ -1052,7 +1052,6 @@ mod regressions {
                     sampling: sampling(),
                     config: transport,
                     changes: Arc::new(changes),
-                    last: Instant::now(),
                     confirmed: true,
                     exited: false,
                     heartbeats,
@@ -1126,7 +1125,7 @@ mod regressions {
         let shared = Shared::default();
         shared.lock().unwrap().stats.entry(key.clone()).or_default();
         let (_changes, rx) = tokio::sync::mpsc::unbounded_channel();
-        let (tx, heartbeats) = mpsc::sync_channel(2);
+        let (tx, heartbeats) = watch::channel(Progress::Starting(Instant::now()));
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
@@ -1142,9 +1141,118 @@ mod regressions {
             rx,
             tx,
         ));
-        assert!(matches!(heartbeats.try_recv(), Ok(Progress::Invalid)));
+        assert!(matches!(*heartbeats.borrow(), Progress::Invalid));
         let state = shared.lock().unwrap();
         assert!(state.stats[&key].prev.is_none());
         assert!(state.stats[&key].points.is_empty());
+    }
+
+    fn test_worker(
+        rt: &Runtime,
+        heartbeats: watch::Receiver<Progress>,
+    ) -> (Worker, tokio::sync::mpsc::UnboundedReceiver<Update>) {
+        let (changes, rx) = tokio::sync::mpsc::unbounded_channel();
+        let worker = Worker {
+            _owner: Owner::BuiltIn(rt.spawn(std::future::pending())),
+            backend: Backend::BuiltIn,
+            config: endpoint(&tree()[0]).unwrap(),
+            sampling: Sampling {
+                poll: PollInterval::new(60).unwrap(),
+                ..sampling()
+            },
+            changes: Arc::new(changes),
+            confirmed: false,
+            exited: false,
+            heartbeats,
+        };
+        (worker, rx)
+    }
+
+    #[test]
+    fn shorter_poll_uses_the_interval_of_the_last_real_sample_until_the_next_point() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let key = resolve(&tree())["lab"].clone();
+        let shared = Shared::default();
+        let mut cfg = json!({"hosts":{"lab":endpoint(&tree()[0]).unwrap()},"autoDirect":true});
+        let old = PollInterval::new(60).unwrap();
+        for (age, new) in [(30, 3), (55, 15), (5, 3)] {
+            let mut pool = Workers::default();
+            let (tx, heartbeats) = watch::channel(Progress::Sample(
+                Instant::now() - Duration::from_secs(age),
+                old,
+            ));
+            let (worker, mut updates) = test_worker(&rt, heartbeats);
+            pool.live.insert(key.clone(), worker);
+            cfg["hosts"]["lab"]["pollSeconds"] = json!(new);
+            for _ in 0..2 {
+                sync(&shared, &mut pool, &tree(), &cfg);
+                assert!(pool.live[&key].confirmed);
+            }
+            assert!(
+                matches!(updates.try_recv(), Ok(Update::Configure(s)) if s.poll.seconds()==new)
+            );
+            assert!(updates.try_recv().is_err());
+            let poll = PollInterval::new(new).unwrap();
+            tx.send(Progress::Sample(
+                Instant::now() - poll.worker_timeout(),
+                poll,
+            ))
+            .unwrap();
+            sync(&shared, &mut pool, &tree(), &cfg);
+            assert!(pool.live.is_empty());
+        }
+        let mut pool = Workers::default();
+        let (_tx, heartbeats) =
+            watch::channel(Progress::Starting(Instant::now() - Duration::from_secs(17)));
+        let (worker, _updates) = test_worker(&rt, heartbeats);
+        pool.live.insert(key.clone(), worker);
+        sync(&shared, &mut pool, &tree(), &cfg);
+        assert!(pool.health(&key, None) == Health::Invalid);
+    }
+
+    #[test]
+    fn invalid_survives_two_unread_samples_and_sender_exit_until_retry() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let key = resolve(&tree())["lab"].clone();
+        let shared = Shared::default();
+        shared.lock().unwrap().stats.entry(key.clone()).or_default();
+        let mut pool = Workers::default();
+        let (tx, heartbeats) = watch::channel(Progress::Starting(Instant::now()));
+        let (worker, updates) = test_worker(&rt, heartbeats);
+        pool.live.insert(key.clone(), worker);
+        let mut input = Vec::new();
+        let good = |i| format!("C {} 20\nM 100 40\nN 0 0\nT {i}\nEND\n", 100 + i);
+        let data = good(1) + &good(2) + &good(3) + &"C 200 10\nN 0 0\nT 10\nEND\n".repeat(3);
+        let mut response = data.as_bytes();
+        rt.block_on(monitor(
+            Connection::Pipes(&mut input, &mut response),
+            shared.clone(),
+            key.clone(),
+            Sampling {
+                poll: PollInterval::new(1).unwrap(),
+                ..sampling()
+            },
+            updates,
+            tx,
+        ));
+        assert!(response.is_empty());
+        assert_eq!(shared.lock().unwrap().stats[&key].points.len(), 2);
+        for _ in 0..2 {
+            sync(
+                &shared,
+                &mut pool,
+                &tree(),
+                &json!({"hosts":{},"autoDirect":true}),
+            );
+            assert!(pool.live.is_empty());
+            assert!(pool.health(&key, None) == Health::Invalid);
+        }
+        pool.retry(&key);
+        assert!(pool.health(&key, None) == Health::Waiting);
     }
 }
