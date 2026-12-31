@@ -81,6 +81,16 @@ async def process_report(metric):
                 values[(p.pid, info["create_time"])] = (cpu.user + cpu.system, mem.rss, info["name"])
         return values
 
+    # A quiet runner can round every per-process delta to zero. Give the
+    # first CPU report a short, measurable load which ends before refresh.
+    load = None
+    if metric == "pc" and metric not in reports:
+        load = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            "import time\nstop=time.monotonic()+1.2\nwhile time.monotonic() < stop: pass",
+        )
+        await asyncio.sleep(0.15)
     before = snapshot()
     start = time.monotonic()
     if metric == "pc":
@@ -96,6 +106,10 @@ async def process_report(metric):
         ranked.append((usage * 100, key[0], name))
     rows = sorted(ranked, reverse=True)[:5]
     assert len(rows) == 5
+    if load:
+        assert any(pid == load.pid and value > 0 for value, pid, _ in rows)
+        await load.wait()
+        log(f"CPU load PID {load.pid} measured in top five")
     reports.append(metric)
     return "".join(f"P {pid} {value:.6f} {name}\n" for value, pid, name in rows) + "END\n"
 
@@ -406,6 +420,23 @@ def verify_details(owner, card, destination, upper, lower):
         assert u.GetForegroundWindow() == owner
         assert destination(keys[1]) is lower and visible(caption) == tip
         save_window(name, owner)
+        # Keep the pointer stationary through another real poll and process
+        # refresh. A passive tooltip must not start accepting keyboard input.
+        polls, requests = len(samples), len(reports)
+        end = time.monotonic() + 8
+        while len(samples) == polls or (metric and len(reports) == requests):
+            assert time.monotonic() < end, (name, polls, requests)
+            assert u.GetForegroundWindow() == owner and visible(caption) == tip
+            time.sleep(0.1)
+        time.sleep(0.3)
+        assert visible(caption) == tip
+        if metric:
+            assert set(reports[requests:]) == {metric}
+        else:
+            assert len(reports) == requests
+        assert destination({"cpu": "s", "ram": "t", "users": "u"}[name]) is lower
+        if metric == "pc":
+            save_window("refreshed", owner)
         # A real click on the row must reach the top SSH terminal.
         click(*point)
         assert destination(keys[2]) is upper
@@ -425,7 +456,7 @@ def verify_details(owner, card, destination, upper, lower):
         leave()
         log(f"PASS {name}: populated detail, focus retained, row and popup click-through, dismissed")
     log(f"SSH input received: upper={''.join(upper)} lower={''.join(lower)}")
-    assert "".join(upper) == "xcfhkmpr" and "".join(lower) == "abdegijlnoq"
+    assert "".join(upper) == "xcfhkmpr" and "".join(lower) == "abdesgijtlnouq"
 
 
 def split_hover(owner):
