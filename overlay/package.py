@@ -63,9 +63,19 @@ def package(exe):
                 raise ValueError("Plugin entry mismatch")
         if path.stat().st_size > 50 * 1024 * 1024:
             raise ValueError(f"Package exceeds 50 MiB: {path}")
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        path.with_suffix(".zip.sha256").write_text(f"{digest}  {path.name}\n", newline="\n")
-        print(path, digest)
+        checksum(path)
+    # In a repository checkout stage the offline tool separately. A rebuild
+    # from the Rust source archive only contains the plugin sources.
+    if root != Path("."):
+        tool = out / f"SSH-Glass-{version}-Migrate.html"
+        tool.write_bytes((root / "migration/SSH-Glass-Migrate.html").read_bytes())
+        checksum(tool)
+
+
+def checksum(path):
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    path.with_name(path.name + ".sha256").write_text(f"{digest}  {path.name}\n", newline="\n")
+    print(path, digest)
 
 
 if __name__ == "__main__":

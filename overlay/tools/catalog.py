@@ -24,6 +24,7 @@ payload = (dest.parent / name).read_bytes()
 assert package["size"] == len(payload)
 assert package["checksum"] == "sha256:" + hashlib.sha256(payload).hexdigest()
 entry["capabilitiesSummary"] = list(summaries.values()) + [
-    "Opens separate direct SSH logins after host or global approval using local keys or Windows OpenSSH. Sampling may continue in background tabs."
+    "After host or global approval, opens separate direct SSH logins with local keys or OpenSSH. Samples in background tabs."
 ]
+assert all(len(item) <= 128 for item in entry["capabilitiesSummary"])
 dest.write_text(json.dumps(entry, indent=2) + "\n", encoding="utf-8")

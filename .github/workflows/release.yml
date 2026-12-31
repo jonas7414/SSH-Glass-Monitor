@@ -81,11 +81,6 @@ jobs:
         run: |
           cargo +stable build --locked --release
           python package.py target/release/oxide-hud.exe
-          version=$(python -c 'import json;print(json.load(open("plugin.json"))["version"])')
-          cd ../dist
-          tool="SSH-Glass-$version-Migrate.html"
-          cp ../migration/SSH-Glass-Migrate.html "$tool"
-          sha256sum "$tool" > "$tool.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: ssh-glass
