@@ -11,22 +11,20 @@ jobs:
     strategy:
       matrix:
         include:
-          - group: split
-            first: split
+          - group: cpu
+            first: cpu
+          - group: ram
+            first: ram
+          - group: users
+            first: users
     name: Verify ${{ matrix.group }} frames
     steps:
       - uses: actions/download-artifact@v4
         with:
-          run-id: 52928606556
+          run-id: 52930189286
           github-token: ${{ github.token }}
           name: windows-layout
           path: evidence
-      - name: Check geometry
-        shell: python
-        run: |
-          import json,pathlib
-          layouts=json.loads(pathlib.Path("evidence/layout.json").read_text())
-          print(f"::notice title=Positions::{[(step,v['screen'],v['card'],v['gap']) for step,v in layouts.items()]}")
       - name: Inspect first frame part 0
         shell: python
         env:
