@@ -43,6 +43,19 @@ jobs:
           python -m pip install --quiet pillow asyncssh psutil
       - name: Check the installed application
         run: python -u overlay/tools/verify_installed.py
+      - name: Check the two rendered cards
+        if: always() && matrix.method == 'directory'
+        shell: python
+        run: |
+          # Return small, byte-exact screenshots through the check as well as the artifact.
+          import base64
+          from pathlib import Path
+          for name in ["firstCard", "laterCard"]:
+              path = Path("evidence") / (name + ".png")
+              if path.is_file():
+                  encoded = base64.b64encode(path.read_bytes()).decode()
+                  for i in range(0, len(encoded), 3984):
+                      print(f"::notice title=Screen-{name}-{i}::{encoded[i:i+3984]}")
       - uses: actions/upload-artifact@v4
         if: always()
         with:

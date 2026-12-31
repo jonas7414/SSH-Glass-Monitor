@@ -183,7 +183,7 @@ def check_hud(app):
                 break
             time.sleep(.25)
         else:
-            capture("timeout")
+            capture('timeout', (0, 0, 1024, 715))
             raise RuntimeError(f"Visible HUD missing or samples stopped at {len(samples)}")
         time.sleep(.75)
         bounds = rect(h)
@@ -230,6 +230,8 @@ def test():
     if title(h) == "OxideTerm":
         u.MoveWindow(h, 0, 0, min(width, 1152), min(height-44, 720), True)
     time.sleep(1)
+    if title(h) != "OxideTerm":
+        raise RuntimeError("No foreground OxideTerm window")
     if title(h) == "OxideTerm":
         click(176, 661)
         time.sleep(1)
@@ -264,7 +266,12 @@ def test():
             click(892, 439)
             u.SetCursorPos(225, 619)
             time.sleep(2)
-            capture('enabled', (270, 100, 985, 647))
+            click(442, 46)
+            time.sleep(1)
+            capture("recent", (304, 352, 948, 636))
+            click(427, 520)
+            u.SetCursorPos(151, 605)
+            check_hud(app)
 
 
 if __name__ == "__main__":
