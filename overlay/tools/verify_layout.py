@@ -1,14 +1,13 @@
 """Exercise the actual installed x64 application on a disposable Windows runner."""
-import base64
+
 import ctypes as ct
-from ctypes import wintypes as wt
-import sys
 import json
 import os
-from pathlib import Path
 import subprocess
 import time
 import traceback
+from ctypes import wintypes as wt
+from pathlib import Path
 from zipfile import ZipFile
 
 from PIL import ImageGrab
@@ -16,7 +15,7 @@ from PIL import ImageGrab
 ROOT = Path.cwd()
 DATA = Path(os.environ["APPDATA"]) / "OxideTerm"
 EXE = Path(os.environ["LOCALAPPDATA"]) / "Programs/OxideTerm/oxideterm-native.exe"
-ZIP, = (ROOT / "dist").glob("SSH-Glass-*-Windows-x64.zip")
+(ZIP,) = (ROOT / "dist").glob("SSH-Glass-*-Windows-x64.zip")
 OUT = ROOT / "evidence"
 OUT.mkdir(exist_ok=True)
 PLUGIN = DATA / "plugins/io.github.oxide-hud"
@@ -45,11 +44,11 @@ def rect(h):
 
 def click(x, y):
     u.SetCursorPos(x, y)
-    time.sleep(.18)
+    time.sleep(0.18)
     u.mouse_event(2, 0, 0, 0, 0)
-    time.sleep(.08)
+    time.sleep(0.08)
     u.mouse_event(4, 0, 0, 0, 0)
-    time.sleep(.4)
+    time.sleep(0.4)
 
 
 samples = []
@@ -58,11 +57,12 @@ shells = []
 
 def setup_endpoint():
     # Both real clients use a throwaway identity on a clean hosted runner.
-    import asyncssh
     import asyncio
-    import psutil
     import threading
     import uuid
+
+    import asyncssh
+    import psutil
 
     profile = Path(os.environ["USERPROFILE"]) / ".ssh"
     profile.mkdir(exist_ok=True)
@@ -79,23 +79,27 @@ def setup_endpoint():
     port = 22983
     addr = "127.0.0.1"
     with (profile / "known_hosts").open("ab") as dest:
-        for number in (port, port+1):
+        for number in (port, port + 1):
             dest.write(f"[{addr}]:{number} ".encode() + server.export_public_key())
 
     async def respond(process):
         if not process.command:
             received = []
             shells.append(received)
-            process.stdout.write("Windows CI  |  SSH connection established\r\n"
-                                 "Monitoring live host counters over loopback SSH\r\n\r\n"
-                                 "monitor@loopback $ ")
+            process.stdout.write(
+                "Windows CI  |  SSH connection established\r\n"
+                "Monitoring live host counters over loopback SSH\r\n\r\n"
+                "monitor@loopback $ "
+            )
             while True:
                 try:
                     data = await process.stdin.read(4096)
                     if not data:
                         break
-                    received.append(data)
-                    if data.isalpha():
+                    # Only count individual test keystrokes. A shell also receives
+                    # automated probe commands with random marker strings.
+                    if data in ("a", "b", "c"):
+                        received.append(data)
                         process.stdout.write(data)
                 except asyncssh.TerminalSizeChanged:
                     # A new PTY size is normal during a desktop or window change.
@@ -115,19 +119,31 @@ def setup_endpoint():
             mem = psutil.virtual_memory()
             net = psutil.net_io_counters()
             disk = psutil.disk_usage(EXE.anchor)
-            sample = (f"C {total} {idle}\nM {mem.total // 1024} {mem.available // 1024}\n"
-                      f"N {net.bytes_recv} {net.bytes_sent}\nT {time.time()-psutil.boot_time():.1f}\n"
-                      f"D {round(disk.percent)}% {disk.total//1024} {disk.used//1024} {disk.free//1024} /\nEND\n")
+            sample = (
+                f"C {total} {idle}\nM {mem.total // 1024} {mem.available // 1024}\n"
+                f"N {net.bytes_recv} {net.bytes_sent}\nT {time.time() - psutil.boot_time():.1f}\n"
+                f"D {round(disk.percent)}% {disk.total // 1024} {disk.used // 1024} {disk.free // 1024} /\nEND\n"
+            )
             process.stdout.write(sample)
             samples.append((time.monotonic(), process.get_extra_info("sockname")[1], sample))
 
     async def listen():
-        listener = await asyncssh.listen(addr, port, server_host_keys=[server],
-                                         authorized_client_keys=str(public),
-                                         process_factory=respond)
-        second = await asyncssh.listen(addr, port+1, server_host_keys=[server],
-                                       authorized_client_keys=str(public),
-                                       process_factory=respond)
+        listener = await asyncssh.listen(
+            addr,
+            port,
+            server_host_keys=[server],
+            authorized_client_keys=str(public),
+            line_editor=False,
+            process_factory=respond,
+        )
+        second = await asyncssh.listen(
+            addr,
+            port + 1,
+            server_host_keys=[server],
+            authorized_client_keys=str(public),
+            line_editor=False,
+            process_factory=respond,
+        )
         ready.set()
         await asyncio.gather(listener.wait_closed(), second.wait_closed())
 
@@ -135,13 +151,25 @@ def setup_endpoint():
     assert ready.wait(8), "SSH server unavailable"
     uid = str(uuid.uuid4())
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    profile_data = dict(id=uid, version=1, name="Loopback", host=addr, port=port,
-                        username="monitor", auth=dict(type="key", key_path=str(key),
-                                                      has_passphrase=False),
-                        options=dict(keep_alive_interval=0, compression=False,
-                                     agent_forwarding=False, ssh_algorithms={}),
-                        created_at=stamp, updated_at=stamp, last_used_at=stamp)
-    return dict(version=1, connections=[profile_data], groups=[], recent=[uid])
+    profile_data = {
+        "id": uid,
+        "version": 1,
+        "name": "Loopback",
+        "host": addr,
+        "port": port,
+        "username": "monitor",
+        "auth": {"type": "key", "key_path": str(key), "has_passphrase": False},
+        "options": {
+            "keep_alive_interval": 0,
+            "compression": False,
+            "agent_forwarding": False,
+            "ssh_algorithms": {},
+        },
+        "created_at": stamp,
+        "updated_at": stamp,
+        "last_used_at": stamp,
+    }
+    return {"version": 1, "connections": [profile_data], "groups": [], "recent": [uid]}
 
 
 u.FindWindowW.argtypes = (wt.LPCWSTR, wt.LPCWSTR)
@@ -182,10 +210,11 @@ def launch(config, first=False):
         h = u.FindWindowW("OxideGlassV1", "SSH Glass")
         if len(samples) >= 3 and h and u.IsWindowVisible(h):
             break
-        time.sleep(.4)
+        time.sleep(0.4)
     else:
         raise RuntimeError(f"No HUD, SSH polls {len(samples)}, foreground {title(hwnd)}")
     import psutil
+
     pid = wt.DWORD()
     u.GetWindowThreadProcessId(h, ct.byref(pid))
     child = psutil.Process(pid.value)
@@ -205,50 +234,61 @@ def inspect(name, owner, hud, save=True):
     l, t, r, b = rect(hud)
     gap = origin.x + box.right - r
     dpi = u.GetDpiForWindow(owner)
-    results[name] = dict(screen=[u.GetSystemMetrics(i) for i in (0, 1)], window=rect(owner),
-                         card=[l, t, r, b], gap=gap, dpi=dpi, port=samples[-1][1])
+    results[name] = {
+        "screen": [u.GetSystemMetrics(i) for i in (0, 1)],
+        "window": rect(owner),
+        "card": [l, t, r, b],
+        "gap": gap,
+        "dpi": dpi,
+        "port": samples[-1][1],
+    }
     print(f"{name} {results[name]}")
     if save:
         save_window(name, owner)
     assert l >= origin.x and t >= origin.y and b <= origin.y + box.bottom
-    assert gap >= 50*dpi/96
+    assert gap >= round(56 * dpi / 96)
     return l, t, r, b
 
 
 def drag(x, y, dx, dy):
     u.SetCursorPos(x, y)
-    time.sleep(.25)
+    time.sleep(0.25)
     u.mouse_event(2, 0, 0, 0, 0)
-    time.sleep(.15)
+    time.sleep(0.15)
     for i in range(1, 17):
-        u.SetCursorPos(x+dx*i//16, y+dy*i//16)
-        time.sleep(.04)
+        u.SetCursorPos(x + dx * i // 16, y + dy * i // 16)
+        time.sleep(0.04)
     u.mouse_event(4, 0, 0, 0, 0)
-    time.sleep(.3)
+    time.sleep(0.3)
     u.SetCursorPos(166, 610)
 
 
 def resize_desktop(owner, hud):
+    import pywintypes
     import win32api
     import win32con
+
     original = win32api.EnumDisplaySettings(None, win32con.ENUM_CURRENT_SETTINGS)
     modes = {}
     for i in range(500):
         try:
             m = win32api.EnumDisplaySettings(None, i)
-        except Exception:
+        except pywintypes.error:
             break
         if m.BitsPerPel == 32:
             modes[(m.PelsWidth, m.PelsHeight)] = m
     log(f"Available display modes {list(modes)[:24]}")
     try:
         for w, h in [(1280, 720), (1366, 768), (1600, 900), (1920, 1080)]:
-            if (w,h) in modes and win32api.ChangeDisplaySettings(modes[(w,h)], 0) == 0:
+            if (w, h) in modes and win32api.ChangeDisplaySettings(modes[(w, h)], 0) == 0:
                 time.sleep(1)
-                u.MoveWindow(owner, 0, 0, w, h-48, True)
+                u.MoveWindow(owner, 0, 0, w, h - 48, True)
                 inspect(f"screen{w}", owner, hud)
-        w,h = (u.GetSystemMetrics(i) for i in (0,1))
-        u.MoveWindow(owner, 0, 0, w, h-48, True)
+        assert all(f"screen{w}" in results for w in (1280, 1366, 1600, 1920)), (
+            "Display mode change failed"
+        )
+        w, h = (u.GetSystemMetrics(i) for i in (0, 1))
+        u.MoveWindow(owner, 0, 0, w, h - 48, True)
         inspect("wide", owner, hud)
     finally:
         win32api.ChangeDisplaySettings(original, 0)
@@ -265,10 +305,10 @@ def close(app):
 def type_key(*keys):
     for key in keys:
         u.keybd_event(key, 0, 0, 0)
-    time.sleep(.08)
+    time.sleep(0.08)
     for key in reversed(keys):
         u.keybd_event(key, 0, 2, 0)
-    time.sleep(.35)
+    time.sleep(0.35)
 
 
 def split_hover(owner):
@@ -278,53 +318,70 @@ def split_hover(owner):
     for _ in range(50):
         if len(shells) > before:
             break
-        time.sleep(.2)
+        time.sleep(0.2)
     time.sleep(3)
-    log(f"Split title {title(owner)} opened {len(shells)-before} more SSH terminals")
+    log(f"Split title {title(owner)} opened {len(shells) - before} more SSH terminals")
     assert len(shells) == before + 1
     click(485, 520)
     lower, upper = shells[-1], shells[-2]
     type_key(ord("A"))
-    assert "a" in "".join(lower), (upper, lower)
+    assert lower == ["a"] and not upper, (upper, lower)
     card = u.FindWindowW("OxideGlassV1", "SSH Glass")
     assert card and u.IsWindowVisible(card)
     x, y, r, _ = rect(card)
+    assert y >= 100, "Card overlaps the split pane header"
+
     def details():
         tip = u.FindWindowW("OxideGlassV1", "SSH Glass disk details")
         return bool(tip and u.IsWindowVisible(tip))
+
     checks = {}
-    for name, dx, dy in [("bar", 186, 133), ("near", 186, 139), ("label", 39, 133),
-                         ("mount", 90, 133), ("percent", 254, 133)]:
+    for name, dx, dy in [
+        ("bar", 186, 133),
+        ("near", 186, 139),
+        ("label", 39, 133),
+        ("mount", 90, 133),
+        ("percent", 254, 133),
+    ]:
         u.SetCursorPos(485, 520)
-        time.sleep(.25)
+        time.sleep(0.25)
         assert not details()
-        u.SetCursorPos(x + round(dx*(r-x)/282), y + round(dy*(r-x)/282))
-        time.sleep(.75)
+        u.SetCursorPos(x + round(dx * (r - x) / 282), y + round(dy * (r - x) / 282))
+        time.sleep(0.75)
         checks[name] = details()
         assert u.GetForegroundWindow() == owner
     type_key(ord("B"))
     log(f"Disk hover with lower pane active {checks} keyboard {upper!r} {lower!r}")
-    assert "b" in "".join(lower) and "b" not in "".join(upper)
+    assert lower == ["a", "b"] and not upper, (upper, lower)
     assert all(checks.values()), checks
     # Clicking the bar should reach the upper terminal. Hover alone should not.
     assert details()
     save_window("split", owner)
-    click(x + (r-x)*186//282, y + (r-x)*133//282)
+    click(x + (r - x) * 186 // 282, y + (r - x) * 133 // 282)
     type_key(ord("C"))
-    assert "c" in "".join(upper) and "c" not in "".join(lower), (upper, lower)
+    assert lower == ["a", "b"] and upper == ["c"], (upper, lower)
     log("Click-through confirmed. Lower terminal received a and b, upper received c after click.")
     u.SetCursorPos(485, 520)
 
 
 def test():
     from PIL import ImageChops
-    assert os.environ.get("GITHUB_ACTIONS") == "true" and (width, height) == (1024, 768)
+
+    if os.environ.get("GITHUB_ACTIONS") != "true" or not __debug__:
+        raise RuntimeError("Run only on a fresh GitHub Actions desktop with assertions enabled")
+    assert (width, height) == (1024, 768)
     assert not PLUGIN.exists()
-    assert not any((DATA / n).exists() for n in ("settings.json","plugin-config.json","connections.json"))
+    assert not any(
+        (DATA / n).exists() for n in ("settings.json", "plugin-config.json", "connections.json")
+    )
     DATA.mkdir(exist_ok=True)
-    settings = dict(version=1, general=dict(language="en", autoCheckUpdates=False),
-                    onboardingCompleted=True, onboardingDisclaimerAccepted=True)
-    (DATA / "settings.json").write_text(json.dumps(dict(version=1, settings=settings)))
+    settings = {
+        "version": 1,
+        "general": {"language": "en", "autoCheckUpdates": False},
+        "onboardingCompleted": True,
+        "onboardingDisclaimerAccepted": True,
+    }
+    (DATA / "settings.json").write_text(json.dumps({"version": 1, "settings": settings}))
     config = setup_endpoint()
     with ZipFile(ZIP) as archive:
         archive.extractall(PLUGIN)
@@ -337,19 +394,19 @@ def test():
     inspect("compact", owner, hud)
     resize_desktop(owner, hud)
     assert inspect("back", owner, hud, False) == original
-    l,t,r,b = original
-    drag(r-25, t+17, -130, 171)
+    l, t, r, b = original
+    drag(r - 25, t + 17, -130, 171)
     moved = inspect("moved", owner, hud)
-    assert abs(moved[0]-l+130)<3 and abs(moved[1]-t-171)<3
-    drag(moved[0]+7, moved[3]-6, -88, 45)
+    assert abs(moved[0] - l + 130) < 3 and abs(moved[1] - t - 171) < 3
+    drag(moved[0] + 7, moved[3] - 6, -88, 45)
     custom = inspect("resized", owner, hud)
-    assert custom[2]-custom[0] >= r-l+80 and custom[1:3] == moved[1:3]
+    assert custom[2] - custom[0] >= r - l + 80 and custom[1:3] == moved[1:3]
     a = ImageGrab.grab(include_layered_windows=True).crop(custom)
     count = len(samples)
     time.sleep(7)
-    assert len(samples) >= count+2 and rect(hud) == custom
+    assert len(samples) >= count + 2 and rect(hud) == custom
     diff = ImageChops.difference(a, ImageGrab.grab(include_layered_windows=True).crop(custom))
-    assert diff.crop((66,45,182,148)).getbbox() and diff.crop((210,45,350,148)).getbbox()
+    assert diff.crop((66, 45, 182, 148)).getbbox() and diff.crop((210, 45, 350, 148)).getbbox()
     (OUT / "polls.json").write_text(json.dumps(samples, indent=2))
     close(app)
     app, owner, hud = launch(config)
@@ -359,22 +416,22 @@ def test():
     config["connections"][0]["port"] += 1
     app, owner, hud = launch(config)
     assert inspect("other", owner, hud) == original
-    drag(l+7, b-6, 52, -26)
+    drag(l + 7, b - 6, 52, -26)
     smaller = inspect("smaller", owner, hud)
-    assert smaller[2]-smaller[0] == 230
-    drag(smaller[2]-25, smaller[1]+17, 50, 92)
+    assert smaller[2] - smaller[0] == 230
+    drag(smaller[2] - 25, smaller[1] + 17, 50, 92)
     second = inspect("limit", owner, hud)
     assert second[2] == original[2] and second[1] > original[1]
     time.sleep(3)
     close(app)
     app, owner, hud = launch(config)
     assert inspect("second", owner, hud) == second
-    u.SetCursorPos(second[2]-21, second[1]+14)
-    time.sleep(.2)
-    u.mouse_event(8,0,0,0,0)
-    time.sleep(.1)
-    u.mouse_event(16,0,0,0,0)
-    u.SetCursorPos(166,610)
+    u.SetCursorPos(second[2] - 21, second[1] + 14)
+    time.sleep(0.2)
+    u.mouse_event(8, 0, 0, 0, 0)
+    time.sleep(0.1)
+    u.mouse_event(16, 0, 0, 0, 0)
+    u.SetCursorPos(166, 610)
     assert inspect("reset", owner, hud) == original
     time.sleep(3)
     close(app)
@@ -382,40 +439,35 @@ def test():
     app, owner, hud = launch(config)
     assert inspect("again", owner, hud) == custom
     close(app)
-    log("PASS: toolbar clearance, move, resize, live polls, restart, port isolation and reset")
+    log(
+        "PASS: split hover, click-through, toolbar clearance, move, resize, live polls, restart, port isolation and reset"
+    )
+
+
+def summarize(layouts):
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+        print("### Measured card layout in installed OxideTerm 2.6.0", file=summary)
+        print("| Stage | SSH port | Display | Window | Card (x, y, w, h) | Right margin |", file=summary)
+        print("| --- | --- | --- | --- | --- | --- |", file=summary)
+        for k, d in layouts.items():
+            x, y, r, b = d["card"]
+            a, t, c, e = d["window"]
+            w, h = d["screen"]
+            print(
+                f"| {k} | {d['port']} | {w} × {h} | {c - a} × {e - t} | {x}, {y}, {r - x}, {b - y} | {d['gap']} px |",
+                file=summary,
+            )
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--frame":
-        name = sys.argv[2]
-        if name == "report" and (OUT / "layout.json").exists():
-            layouts = json.loads((OUT / "layout.json").read_text())
-            for key in ["default", "wide", "resized", "restored", "other", "second", "reset", "again"]:
-                if key in layouts:
-                    log(f"{key} {layouts[key]}")
-            log(f"Screens checked: {[(key, item['screen'], item['gap']) for key,item in layouts.items()]}")
-            with open(os.environ["GITHUB_STEP_SUMMARY"],"a",encoding="utf-8") as summary:
-                print("### Measured card layout in installed OxideTerm 2.6.0", file=summary)
-                print("| Stage | SSH port | Display | Window | Card (x, y, w, h) | Right margin |", file=summary)
-                print("| --- | --- | --- | --- | --- | --- |", file=summary)
-                for k,d in layouts.items():
-                    x,y,r,b = d["card"]
-                    a,t,c,e = d["window"]
-                    w,h = d["screen"]
-                    print(f"| {k} | {d['port']} | {w} × {h} | {c-a} × {e-t} | {x}, {y}, {r-x}, {b-y} | {d['gap']} px |",file=summary)
-        path = OUT / (name + ".webp")
-        if path.exists():
-            data = base64.b64encode(path.read_bytes()).decode()
-            for i in range(0, len(data), 3984):
-                print(f"::notice title=Screen-{name}-{i}::{data[i:i+3984]}")
-    else:
-        try:
-            test()
-        except Exception:
-            log(traceback.format_exc()[-1300:].replace("\n", " / "))
-            active = u.GetForegroundWindow()
-            if title(active) in {"Loopback", "Loopback (2)", "OxideTerm", "Plugin Manager"}:
-                save_window("error", active)
-            raise
-        finally:
-            (OUT / "layout.json").write_text(json.dumps(results, indent=2))
+    try:
+        test()
+    except Exception:
+        log(traceback.format_exc()[-1300:].replace("\n", " / "))
+        active = u.GetForegroundWindow()
+        if title(active) in {"Loopback", "Loopback (2)", "OxideTerm", "Plugin Manager"}:
+            save_window("error", active)
+        raise
+    finally:
+        (OUT / "layout.json").write_text(json.dumps(results, indent=2))
+        summarize(results)

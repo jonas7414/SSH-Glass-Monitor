@@ -62,12 +62,3 @@ jobs:
           name: windows-layout
           path: evidence/
           retention-days: 14
-      - name: Summarize measured positions
-        if: always()
-        run: python overlay/tools/verify_layout.py --frame report
-      - name: Collect split test screenshot
-        if: always()
-        run: python overlay/tools/verify_layout.py --frame split
-      - name: Collect failure
-        if: failure()
-        run: python overlay/tools/verify_layout.py --frame error

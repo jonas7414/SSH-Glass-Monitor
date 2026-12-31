@@ -75,6 +75,14 @@ impl Area {
         }
     }
 
+    pub fn with_pane_header(mut self, split: bool) -> Self {
+        // A split adds its own title and controls below the tab strip.
+        if split {
+            self.top += muldiv(28, self.dpi, 96);
+        }
+        self
+    }
+
     pub fn fit(&self, pref: Preference) -> Option<Frame> {
         let w = (self.right - self.left)
             .min((self.bottom - self.top) * WIDTH / self.base_height)
@@ -223,6 +231,18 @@ impl Book {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_header_is_reserved_even_after_a_drag() {
+        for dpi in [96, 144, 192] {
+            let pref = Preference::default();
+            let area = Area::new((0, 0, 1366, 768), dpi, 150).with_pane_header(true);
+            let f = area.fit(pref).unwrap();
+            assert_eq!(f.pos.1, muldiv(104, dpi as i32, 96));
+            let raised = area.drag(pref, f, 200, -100, false);
+            assert_eq!(area.fit(raised), Some(f));
+        }
+    }
 
     #[test]
     fn rails_are_reserved_across_dpi_window_sizes_and_drag_limits() {

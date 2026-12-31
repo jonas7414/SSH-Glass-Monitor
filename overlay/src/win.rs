@@ -552,7 +552,8 @@ unsafe fn run_ui(shared: Shared, sender: mpsc::SyncSender<Input>) {
                         (p.left, p.top, p.right, p.bottom),
                         GetDpiForWindow(*owner),
                         stamp.height(),
-                    );
+                    )
+                    .with_pane_header(!is_preview && *raw != stamp.title);
                     let Some(result) = grip::position(&area, old_hud, &stamp, &shared, &sender)
                     else {
                         continue;
