@@ -11,6 +11,12 @@ jobs:
   desktop:
     runs-on: windows-2022
     timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        method: [direct, directory]
+    env:
+      METHOD: ${{ matrix.method }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -40,6 +46,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: windows-260-desktop
+          name: windows-260-${{ matrix.method }}
           path: evidence/
           retention-days: 14

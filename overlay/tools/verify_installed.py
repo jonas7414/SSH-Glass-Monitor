@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import time
 import traceback
+from zipfile import ZipFile
 
 from PIL import ImageGrab
 
@@ -18,6 +19,8 @@ EXE = Path(os.environ["LOCALAPPDATA"]) / "Programs/OxideTerm/oxideterm-native.ex
 ZIP = ROOT / "SSH-Glass-0.2.20-Windows-x64.zip"
 OUT = ROOT / "evidence"
 OUT.mkdir(exist_ok=True)
+PLUGIN = DATA / "plugins/io.github.oxide-hud"
+DIRECT = os.environ['METHOD'] == 'direct'
 u = ct.windll.user32
 u.SetProcessDPIAware()
 u.GetForegroundWindow.restype = wt.HWND
@@ -47,7 +50,7 @@ def capture(name):
     img = ImageGrab.grab(include_layered_windows=True)
     img.save(OUT / (name + ".png"))
     buf = io.BytesIO()
-    img = img.crop((8, 8, 1016, 712))
+    img = img.crop((302, 213, 978, 704))
     img.thumbnail((760, 560))
     img.quantize(28).save(buf, format="PNG", optimize=True)
     log(f"{name} {title(h)} {rect(h)}")
@@ -172,6 +175,10 @@ def test():
                     onboardingCompleted=True, onboardingDisclaimerAccepted=True)
     (DATA / 'settings.json').write_text(json.dumps(dict(version=1, settings=settings)))
     setup_endpoint()
+    assert not PLUGIN.exists(), "Test requires an empty plugin directory"
+    if not DIRECT:
+        with ZipFile(ZIP) as archive:
+            archive.extractall(PLUGIN)
     app = subprocess.Popen([EXE])
     time.sleep(7)
     if app.poll() is not None:
@@ -185,7 +192,14 @@ def test():
         time.sleep(1)
         click(29, 194)
         u.SetCursorPos(230, 645)
-        capture('manager')
+        if DIRECT:
+            assert not (PLUGIN / 'plugin.json').exists()
+            click(649, 283)
+            select_zip()
+            u.SetCursorPos(230, 645)
+            capture('preview')
+        else:
+            capture('folder')
 
 
 if __name__ == "__main__":
