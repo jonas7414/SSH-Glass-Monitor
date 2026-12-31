@@ -57,10 +57,10 @@ def click(x, y, *, popup=None):
 
 
 HOST = os.environ.get("OXIDETERM_VERSION", "2.6.0")
-LEGACY = HOST == "2.0.10"
+LEGACY = HOST == "2.0.13"
 # Enable button, active row power button and active row uninstall button.
 ENABLE, DISABLE, REMOVE = {
-    "2.0.10": ((897, 519), (897, 519), (937, 519)),
+    "2.0.13": ((897, 519), (897, 519), (937, 519)),
     "2.6.0": ((892, 439), (892, 469), (928, 469)),
     "2.7.0-beta.4": ((879, 403), (879, 433), (915, 433)),
 }[HOST]
@@ -647,6 +647,10 @@ def lifecycle(config, app, owner, hud):
     time.sleep(8)
     assert streams and title(owner) == "Loopback"
     manager(owner)
+    if LEGACY:
+        click(*DISABLE)
+        time.sleep(3)
+        assert not streams and not plugin_processes(app)
     click(*REMOVE)
     for _ in range(40):
         if not PLUGIN.exists() and not streams and not plugin_processes(app):
