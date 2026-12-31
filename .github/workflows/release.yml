@@ -29,14 +29,38 @@ jobs:
           assert tomllib.loads(pathlib.Path('Cargo.toml').read_text())['package']['version'] == version
           if os.environ['GITHUB_REF_TYPE'] == 'tag':
               assert os.environ['GITHUB_REF_NAME'] == 'v' + version
-      - name: Test and build for Windows x64
+      - name: Prepare stable Rust and check formatting
         working-directory: overlay
         shell: bash
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
           cargo +stable fmt --check
-          cargo +stable clippy --locked --bin oxide-hud -- -D warnings
-          cargo +stable test --locked
+      - name: Check Windows lints
+        working-directory: overlay
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo +stable clippy --locked --message-format short --bin oxide-hud -- -D warnings 2>&1 | tee "$RUNNER_TEMP/lints.log" || {
+            grep -E 'error(:|\[)' "$RUNNER_TEMP/lints.log" | head -10 | while IFS= read -r line; do
+              echo "::error title=Clippy::$line"
+            done
+            exit 1
+          }
+      - name: Test on Windows
+        working-directory: overlay
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo +stable test --locked --message-format short 2>&1 | tee "$RUNNER_TEMP/tests.log" || {
+            grep -E '^test .+ FAILED|error(:|\[)|panicked at' "$RUNNER_TEMP/tests.log" | cut -c1-300 | head -10 | while IFS= read -r line; do
+              echo "::error title=Windows tests::$line"
+            done
+            exit 1
+          }
+      - name: Package Windows x64
+        working-directory: overlay
+        shell: bash
+        run: |
           cargo +stable build --locked --release --target x86_64-pc-windows-msvc
           python package.py target/x86_64-pc-windows-msvc/release/oxide-hud.exe
       - uses: actions/upload-artifact@v4

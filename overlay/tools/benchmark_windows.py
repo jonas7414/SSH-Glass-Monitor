@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import subprocess
 import tempfile
 import time
 import tkinter as tk
@@ -21,17 +22,24 @@ async def run_mode(directory, builtin, report):
     mode = "built-in" if builtin else "OpenSSH"
     listeners, tree, hosts = [], [], {}
     logins, polls = Counter(), Counter()
+    rejected = 0
     identity = directory / "identity"
     known = directory / "known_hosts"
     key = asyncssh.generate_private_key("ssh-ed25519")
     identity.write_bytes(key.export_private_key())
+    # Windows OpenSSH requires the private key to be accessible only to its owner.
+    account = subprocess.check_output(["whoami"], text=True).strip()
+    subprocess.run(["icacls", str(identity), "/inheritance:r", "/grant:r",
+                    f"{account}:(R)"], check=True)
     public = directory / "identity.pub"
     public.write_bytes(key.export_public_key())
     server_key = asyncssh.generate_private_key("ssh-ed25519")
 
     async def respond(process):
+        nonlocal rejected
         # Simulate /proc responses only. Never execute a received command.
         if (process.command or "").replace("\r", "").strip() != SCRIPT:
+            rejected += 1
             process.exit(1)
             return
         port = process.get_extra_info("sockname")[1]
@@ -112,27 +120,29 @@ async def run_mode(directory, builtin, report):
                     task.result()
                     raise RuntimeError("Test host stopped")
             if time.monotonic() > deadline:
-                raise RuntimeError(f"Missing cards. Logins {len(logins)}, polls {sum(polls.values())}")
+                raise RuntimeError(f"Missing cards. Logins {len(logins)}, polls {sum(polls.values())}, "
+                                   f"unexpected commands {rejected}")
             await asyncio.sleep(.25)
         intervals.clear()
         previous = polls.copy()
         command = f"& './tools/Measure-SshGlass.ps1' -Seconds 20 -HudId {hud.pid} | ConvertTo-Json"
         reader = await asyncio.create_subprocess_exec(
-            "pwsh", "-NoProfile", "-Command", command, cwd=ROOT, stdout=pipe)
-        stdout, _ = await reader.communicate()
+            "pwsh", "-NoProfile", "-Command", command, cwd=ROOT, stdout=pipe, stderr=pipe)
+        stdout, err = await reader.communicate()
         if reader.returncode:
-            raise RuntimeError("Windows process measurement failed")
+            raise RuntimeError("Windows process measurement failed " + err.decode(errors="replace")[-350:])
         usage = json.loads(stdout)
-        assert usage[1]["Count"] == (0 if builtin else 8)
-        assert len(logins) == 8 and all(n == 1 for n in logins.values())
-        assert all(polls[p] - previous[p] >= 5 for p in logins)
-        assert len(intervals) >= 3
+        assert usage[1]["Count"] == (0 if builtin else 8), f"Unexpected process counts {usage}"
+        assert len(logins) == 8 and all(n == 1 for n in logins.values()), "Session restarted"
+        assert all(polls[p] - previous[p] >= 5 for p in logins), "Missing polls"
+        assert len(intervals) >= 3, "Missing frame counts"
         elapsed = sum(s for _, s, _ in intervals)
         fps = sum(n for n, _, _ in intervals) / elapsed
         per_card = sum(n for _, _, n in intervals) / (8 * elapsed)
         report[mode] = dict(usage=usage, fps=fps, presentationsPerCard=per_card,
                             intervals=intervals, connections=len(logins))
         print(json.dumps(report[mode], indent=2))
+        print(f"::notice title=Eight sessions with {mode}::{json.dumps(report[mode])}")
     finally:
         if hud.returncode is None:
             send("exit", kind=dict(type="deactivate"))
@@ -160,6 +170,8 @@ async def main():
         except Exception as exc:
             report[str(mode)] = dict(error=str(exc))
             print(type(exc).__name__, exc)
+            message = " ".join(str(exc).splitlines()).replace("%", "%25")
+            print(f"::error title=SSH test (built-in {mode})::{type(exc).__name__} {message}")
         REPORT.write_text(json.dumps(report, indent=2))
     if "OpenSSH" not in report or "built-in" not in report:
         raise RuntimeError("Missing Windows measurements")
