@@ -4,7 +4,7 @@
 
 用可穿透點擊的半透明浮窗查看 Linux 主機的 CPU、記憶體、網路流量和磁碟用量。直接在 OxideTerm 選主機、取樣間隔、磁碟與不透明度，免改核心、免執行 PowerShell、免編輯 JSON。
 
-[下載 Windows x64 v0.2.19](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.19/SSH-Glass-0.2.19-Windows-x64.zip) · [校驗碼](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.19) · [詳細說明與測試](overlay/README.zh-TW.md)
+[下載 Windows x64 v0.2.20](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.20/SSH-Glass-0.2.20-Windows-x64.zip) · [校驗碼](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.20) · [詳細說明與測試](overlay/README.zh-TW.md)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="overlay/evidence/ssh-glass-capacity-dark.png">
@@ -15,7 +15,19 @@
 
 _SSH Glass Monitor 0.2.8 的 Windows 版示範。主機 atlas 和監控數值均為模擬資料。_
 
-## 安裝到 OxideTerm 2.7.0-beta.2
+## OxideTerm 相容性
+
+同一份 Windows x64 ZIP 支援 [OxideTerm 穩定版 2.6.0](https://github.com/AnalyseDeCircuit/oxideterm/releases/tag/v2.6.0)、早至 2.0.10 的舊版及 2.7 Beta 系列。2.0.9 及更早版本缺少外掛需要的權限與表單元件。
+
+| OxideTerm 版本 | 設定頁排版 |
+| --- | --- |
+| 2.0.10–2.2.0 | 單欄，較長的訊息獨立顯示 |
+| 2.2.1–2.3.2 | 依視窗寬度切換單欄或雙欄，使用簡化的文字標籤 |
+| 2.3.3–2.7.x | 完整排版，滑鼠移到縮短的名稱或路徑可查看全文 |
+
+**2.0.10–2.2.4** 透過連線與分頁變更事件更新主機清單。儲存設定後，請切回 SSH 分頁，讓 OxideTerm 完成確認。開啟 SSH 終端就會自動監控，各版都保留原有的取樣間隔與 30 FPS 曲線目標。
+
+## Windows x64 安裝方式
 
 1. 確認 Windows OpenSSH Client 能透過金鑰或 SSH Agent 直接登入 Linux，並已在 OpenSSH 的 known_hosts 驗證主機金鑰。插件無法沿用 OxideTerm 儲存的密碼與信任紀錄。
 2. 先停用舊版。在 **Plugin Manager → Installed → Open Directory** 建立 `io.github.oxide-hud` 資料夾，將 Windows ZIP 解壓到裡面，確認第一層就有 `plugin.json`。按 **Refresh**，確認權限並啟用 **SSH Glass Monitor**。
@@ -40,7 +52,7 @@ _SSH Glass Monitor 0.2.8 的 Windows 版示範。主機 atlas 和監控數值均
 
 在 **Connection** 選擇主機，從 [**SSH poll interval** 下拉選單](overlay/evidence/settings-poll.png) 選擇 **1、2、3、5、10、15、30 或 60 秒**，再按 **Save & monitor**。每台主機各自保存間隔，未設定的主機沿用 3 秒。只改間隔時會沿用現有監控連線，圖表歷史也會保留。
 
-**Connection** 和 **Overlay** 在窄視窗會自動排成單欄。**Saved hosts** 每頁顯示 8 台主機。滑鼠移到縮短的名稱或路徑可查看全文。**Connected** 表示 OxideTerm 中有相符的 SSH 工作階段。自動監控的主機可在頂端狀態列按 **Stop**，已儲存的主機則在 **Saved hosts** 按 **Stop**。這會移除該主機的監控設定，原有 SSH 終端會保持連線。
+**Connection** 和 **Overlay** 在窄視窗會自動排成單欄。**Saved hosts** 每頁顯示 8 台主機。**Connected** 表示 OxideTerm 中有相符的 SSH 工作階段。自動監控的主機可在頂端狀態列按 **Stop**，已儲存的主機則在 **Saved hosts** 按 **Stop**。這會移除該主機的監控設定，原有 SSH 終端會保持連線。
 
 ### 系統資訊與樣式預覽
 
@@ -146,7 +158,7 @@ _第二張圖已累積約 8 分鐘的資料。剛開始監控時，曲線會從�
 
 **自動切換**　若只有雜湊主機名稱、找不到本機金鑰、私鑰已加密或演算法不相容，該連線會自動改用 Windows OpenSSH。仍須通過主機驗證，並能以非互動方式登入，例如使用已解鎖的 SSH Agent。切換不會寫入主機設定，調整磁碟或取樣間隔也不會重連。重新連線或按 **Retry** 會重新判斷。主機金鑰不符、登入遭拒或連線逾時，會停止該次嘗試。
 
-**選用的 Windows 量測工具**　等卡片穩定後，執行 [Measure-SshGlass.ps1](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.19/overlay/tools/Measure-SshGlass.ps1)。預設量測 20 秒，僅計入 `oxide-hud.exe` 和它直接啟動的 `ssh.exe`。可用 `-HudId` 指定外掛 PID。`CorePct` 以單一邏輯核心為基準，`SystemPct` 以整台電腦為基準。`PrivateMiB` 為平均常駐私有記憶體，`WorkingSetMiB` 會重複計入共用頁面。使用外掛不需要執行此工具。
+**選用的 Windows 量測工具**　等卡片穩定後，執行 [Measure-SshGlass.ps1](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.20/overlay/tools/Measure-SshGlass.ps1)。預設量測 20 秒，僅計入 `oxide-hud.exe` 和它直接啟動的 `ssh.exe`。可用 `-HudId` 指定外掛 PID。`CorePct` 以單一邏輯核心為基準，`SystemPct` 以整台電腦為基準。`PrivateMiB` 為平均常駐私有記憶體，`WorkingSetMiB` 會重複計入共用頁面。使用外掛不需要執行此工具。
 
 ## 自動選擇 SSH 金鑰
 

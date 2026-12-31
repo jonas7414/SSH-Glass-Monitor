@@ -1,25 +1,19 @@
-**SSH Glass Monitor 0.2.19** for Windows x64 and OxideTerm 2.7.0-beta.2 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.19/README.zh-TW.md)
+**SSH Glass Monitor 0.2.20** for Windows x64 · [繁體中文](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.20/README.zh-TW.md)
 
-## Automatic SSH selection
+## Stable and older versions of OxideTerm
 
-Open an SSH terminal and the monitor chooses a client automatically. New connections and existing profiles without a saved preference try built-in SSH first. Compatible sessions share one event loop and need no separate `ssh.exe` process. Polling and the 30 FPS chart target are unchanged.
+Use the same Windows ZIP on stable OxideTerm 2.6.0, earlier releases down to 2.0.10 and the 2.7 betas. No changes to OxideTerm are required.
 
-- For hashed host entries, missing or encrypted local keys and unsupported algorithms, the affected monitor switches to Windows OpenSSH. Other monitors keep their current connections. Reconnecting or using **Retry** checks compatibility again.
-- Open **SSH Glass → Settings** to see the active client beside **Live**. To force Windows OpenSSH for a host, clear **Prefer built-in SSH** and choose **Save & monitor**. Previous explicit opt-outs are preserved.
-- The built-in client checks an exact host key before directly reading an unencrypted OpenSSH private key from a saved path, matching IdentityFile or `~/.ssh/id_ed25519`. The plugin never stores key contents. Windows OpenSSH uses strict host verification and requires non-interactive login. Encrypted keys need an unlocked agent. A host key mismatch, rejected login or network timeout stops the attempt without switching clients.
+- The settings page adapts to the available controls. Versions before 2.2.1 use one column. Versions before 2.3.3 use simpler labels.
+- On 2.0.10 through 2.2.4, the monitor listens for connection and tab changes. You can start an SSH session without opening settings. After saving settings, switch back to the terminal to confirm the change.
+- The same built-in SSH preference, automatic Windows OpenSSH fallback, per-host settings and 30 FPS chart target apply across versions.
 
-## Eight simultaneous SSH connections
+OxideTerm 2.0.9 and earlier lack required permissions and form controls. The manifest excludes 2.8 and later until their plugin interfaces have been checked.
 
-[Windows x64 test run](https://github.com/jonas7414/SSH-Glass-Monitor/actions/runs/52913900034) with eight visible test windows, real loopback SSH connections and simulated readings. Each monitor logged in once and polled every three seconds. Only the four hosts with hashed entries needed OpenSSH in the mixed test.
+## Verification
 
-| Configuration | Resident `ssh.exe` processes | Private working set | System CPU | FPS per card |
-| --- | ---: | ---: | ---: | ---: |
-| No saved profiles | 0 | 4.07 MiB | 0.41% | 30.00 |
-| Four hashed host entries | 4 | 12.68 MiB | 0.54% | 30.00 |
-| Explicit Windows OpenSSH | 8 | 20.33 MiB | 0.80% | 30.00 |
-
-The 20-second measurements after warm-up include the plugin and its SSH children. They exclude the test host and SSH servers. Results vary by machine and workload.
+Stock OxideTerm 2.0.10, 2.3.2 and 2.6.0 on Linux loaded the settings page and started monitoring a local SSH server. A test bridge forwarded protocol messages to the Windows plugin under Wine and reproduced the terminal window title. The 2.0.10 test also verified reconnection and saving the uptime option. These checks cover the plugin protocol and sampling. The Windows benchmark uses simulated host messages and real loopback SSH connections.
 
 ## Upgrade
 
-Disable the plugin, extract the Windows ZIP into the existing `io.github.oxide-hud` folder under **Plugin Manager → Installed → Open Directory**, refresh and enable it. Saved settings carry over. Beta.2 ZIP import can stall. OxideTerm itself stays unchanged.
+Disable the plugin, extract the Windows ZIP into the existing `io.github.oxide-hud` folder under **Plugin Manager → Installed → Open Directory**, refresh and enable it. Saved settings carry over. Use the folder method if ZIP import stalls on 2.7.0-beta.2.

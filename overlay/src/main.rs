@@ -278,6 +278,49 @@ fn emit(id: Option<&str>, payload: Value) -> io::Result<()> {
     )?;
     w.flush()
 }
+// Before 2.2.5 a process plugin can only make host calls while answering a
+// host request. Negotiate before acknowledging activation so these hosts see
+// the subscriptions and initial snapshot request, even with settings closed.
+fn start_session_feed(
+    ui: &mut settings::Settings,
+    rx: &mpsc::Receiver<Value>,
+    deferred: &mut Option<Value>,
+) -> io::Result<Option<Value>> {
+    let id = "glass-host-version";
+    settings::request(id, "app", "getVersion", json!({}))?;
+    if let Ok(reply) = rx.recv_timeout(Duration::from_millis(750)) {
+        if reply["protocolVersion"] == 1
+            && reply["requestId"] == id
+            && reply["payload"]["requestId"] == id
+            && reply["payload"].get("result").is_some()
+        {
+            ui.response(id, &reply["payload"]["result"])?;
+        } else {
+            // Another host request may race version discovery during startup.
+            *deferred = Some(reply);
+        }
+    }
+    ui.start()?;
+    if ui.needs_session_events() {
+        settings::request("tree-initial", "sessions", "getTree", json!({}))?;
+        Ok(Some(Value::Null))
+    } else {
+        Ok(None)
+    }
+}
+
+fn update_monitors(
+    ui: &mut settings::Settings,
+    shared: &Shared,
+    workers: &mut sampler::Workers,
+    tree: &Value,
+) -> io::Result<()> {
+    sampler::sync(shared, workers, tree, &ui.saved);
+    ui.observe(shared, workers);
+    ui.refresh(tree)?;
+    ui.sync_disks(shared)
+}
+
 fn run() -> io::Result<()> {
     let shared = Shared::default();
     let (tx, rx) = mpsc::sync_channel(4);
@@ -311,22 +354,29 @@ fn run() -> io::Result<()> {
     let mut theme_seq = 0u64;
     let mut theme_id = String::new();
     let mut tree_id = String::new();
+    let mut event_tree = None;
+    let mut deferred = None;
     loop {
         if active && Instant::now() >= next {
-            seq += 1;
-
-            tree_id = format!("tree-{seq}");
-            emit(
-                None,
-                json!({"type":"callHostApi","requestId":tree_id,"namespace":"sessions","method":"getTree","args":{}}),
-            )?;
+            if let Some(tree) = &event_tree {
+                // Visibility and SSH readiness can change without a tree event.
+                // Do not queue repeated host requests on an idle legacy pipe.
+                sampler::sync(&shared, &mut workers, tree, &ui.saved);
+                ui.observe(&shared, &workers);
+                ui.sync_disks(&shared)?;
+            } else {
+                seq += 1;
+                tree_id = format!("tree-{seq}");
+                settings::request(&tree_id, "sessions", "getTree", json!({}))?;
+            }
             next = Instant::now() + TREE_INTERVAL;
         }
-        let v = match rx.recv_timeout(if active {
+        let timeout = if active {
             next.saturating_duration_since(Instant::now())
         } else {
             Duration::from_secs(60)
-        }) {
+        };
+        let v = match deferred.take().map_or_else(|| rx.recv_timeout(timeout), Ok) {
             Ok(v) => v,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(_) => return Ok(()),
@@ -356,10 +406,10 @@ fn run() -> io::Result<()> {
                 } else {
                     &Value::Null
                 };
-                sampler::sync(&shared, &mut workers, tree, &ui.saved);
-                ui.observe(&shared, &workers);
-                ui.refresh(tree)?;
-                ui.sync_disks(&shared)?;
+                if let Some(cached) = event_tree.as_mut() {
+                    cached.clone_from(tree);
+                }
+                update_monitors(&mut ui, &shared, &mut workers, tree)?;
             } else {
                 ui.response(id, r)?;
             }
@@ -385,7 +435,10 @@ fn run() -> io::Result<()> {
                         }) =>
             {
                 active = true;
-                ui.start()?;
+                event_tree = start_session_feed(&mut ui, &rx, &mut deferred)?;
+                if event_tree.is_some() {
+                    tree_id = "tree-initial".into();
+                }
                 theme_id = settings::request_theme(theme_seq)?;
                 #[cfg(windows)]
                 win::start(shared.clone());
@@ -395,6 +448,13 @@ fn run() -> io::Result<()> {
             }
             "health" => json!({"ok":active}),
             "sendEvent" if active => {
+                if let Some(cached) = event_tree.as_mut() {
+                    if k["event"]["name"] == "sessions.treeChanged" {
+                        tree_id.clear();
+                        cached.clone_from(&k["event"]["payload"]);
+                    }
+                    update_monitors(&mut ui, &shared, &mut workers, cached)?;
+                }
                 if k["event"]["name"] == "app.themeChanged" {
                     // A rapid second switch invalidates any older in-flight response.
                     theme_seq += 1;

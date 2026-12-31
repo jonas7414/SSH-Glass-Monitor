@@ -108,17 +108,29 @@ async def run_mode(directory, mode, report):
     expected_badge = {"built-in": "Built-in SSH", "mixed": "OpenSSH · fallback",
                       "OpenSSH": "Windows OpenSSH"}[mode]
     badges = set()
+    host_version = {"built-in": "2.6.0", "mixed": "2.0.10", "OpenSSH": "2.3.2"}[mode]
+    legacy = mode == "mixed"
+    requests = Counter()
+    subscriptions = set()
 
     async def protocol():
         send("start", kind=dict(type="activate", manifest=MANIFEST, permissions=MANIFEST["permissions"]))
         while line := await hud.stdout.readline():
             call = json.loads(line)["payload"]
+            if legacy and call.get("requestId") == "start" and "result" in call:
+                assert "sessions.treeChanged" in subscriptions
+                send("connected", kind=dict(type="sendEvent", event=dict(
+                    name="sessions.treeChanged", payload=tree)))
             if call.get("type") == "registerContribution":
+                registration = call["registration"]
+                if registration["kind"] == "event-subscription":
+                    subscriptions.add(registration["metadata"]["event"])
                 # The settings tab selects node0, one of the hashed pins in mixed mode.
                 if f'"label": "{expected_badge}"' in json.dumps(call, ensure_ascii=False):
                     badges.add(expected_badge)
             if call.get("type") == "callHostApi":
-                result = {"getTree": tree, "getTokens": {},
+                requests[call["method"]] += 1
+                result = {"getTree": [] if legacy else tree, "getTokens": {}, "getVersion": host_version,
                           "get": dict(opacity=65, hosts=hosts)}[call["method"]]
                 send(call["requestId"], result=dict(status="ok", value=result))
 
@@ -150,6 +162,10 @@ async def run_mode(directory, mode, report):
                                    f"unexpected commands {rejected}. {' '.join(errors)}")
             await asyncio.sleep(.25)
         intervals.clear()
+        if legacy:
+            # Older hosts only consume plugin output while dispatching requests.
+            send("layout", kind=dict(type="sendEvent", event=dict(
+                name="ui.layoutChanged", payload={})))
         previous = polls.copy()
         command = f"& './tools/Measure-SshGlass.ps1' -Seconds 20 -HudId {hud.pid} | ConvertTo-Json"
         reader = await asyncio.create_subprocess_exec(
@@ -158,6 +174,13 @@ async def run_mode(directory, mode, report):
         if reader.returncode:
             raise RuntimeError("Windows process measurement failed " + err.decode(errors="replace")[-350:])
         usage = json.loads(stdout)
+        if tasks[1].done():
+            tasks[1].result()
+        assert requests["getVersion"] == 1
+        if legacy:
+            assert requests["getTree"] == 1, "Legacy host queued background requests"
+        else:
+            assert requests["getTree"] >= 5 and "sessions.treeChanged" not in subscriptions
         assert expected_badge in badges, f"Missing status badge {expected_badge}"
         assert usage[1]["Count"] == MODES[mode], f"Unexpected process counts {usage}"
         assert len(logins) == 8 and all(n == 1 for n in logins.values()), "Session restarted"
@@ -166,7 +189,7 @@ async def run_mode(directory, mode, report):
         elapsed = sum(s for _, s, _ in intervals)
         fps = sum(n for n, _, _ in intervals) / elapsed
         per_card = sum(n for _, _, n in intervals) / (8 * elapsed)
-        report[mode] = dict(usage=usage, backend=expected_badge, fps=fps, presentationsPerCard=per_card,
+        report[mode] = dict(usage=usage, backend=expected_badge, simulatedHost=host_version, fps=fps, presentationsPerCard=per_card,
                             intervals=intervals, connections=len(logins))
         print(json.dumps(report[mode], indent=2))
         print(f"::notice title=Eight sessions with {mode}::{json.dumps(report[mode])}")

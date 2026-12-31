@@ -4,7 +4,7 @@
 
 Monitor Linux CPU, memory, network traffic and disk usage in a click-through overlay. Choose the SSH host, poll interval, disk and opacity inside OxideTerm. No core changes, PowerShell scripts or JSON editing required.
 
-[Download v0.2.19 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.19/SSH-Glass-0.2.19-Windows-x64.zip) · [Checksums](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.19) · [Details and testing](overlay/README.md)
+[Download v0.2.20 for Windows x64](https://github.com/jonas7414/SSH-Glass-Monitor/releases/download/v0.2.20/SSH-Glass-0.2.20-Windows-x64.zip) · [Checksums](https://github.com/jonas7414/SSH-Glass-Monitor/releases/tag/v0.2.20) · [Details and testing](overlay/README.md)
 
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="overlay/evidence/ssh-glass-capacity-dark.png">
@@ -15,7 +15,19 @@ Monitor Linux CPU, memory, network traffic and disk usage in a click-through ove
 
 _SSH Glass Monitor 0.2.8 for Windows, shown with a sample host and simulated readings._
 
-## Install on OxideTerm 2.7.0-beta.2
+## OxideTerm compatibility
+
+The same Windows x64 ZIP works with stable [OxideTerm 2.6.0](https://github.com/AnalyseDeCircuit/oxideterm/releases/tag/v2.6.0), earlier releases down to 2.0.10 and the 2.7 beta series. OxideTerm 2.0.9 and earlier lack the permissions and form controls the plugin needs.
+
+| OxideTerm | Settings layout |
+| --- | --- |
+| 2.0.10–2.2.0 | Single column with plain text for longer messages |
+| 2.2.1–2.3.2 | Responsive columns with simplified labels |
+| 2.3.3–2.7.x | Full layout with hover text for shortened names and paths |
+
+On **2.0.10–2.2.4**, connection and tab changes trigger updates to the host list. After saving settings, return to the SSH tab so OxideTerm can confirm the change. Monitoring starts automatically with the terminal visible. The SSH poll interval and 30 FPS chart target are independent of the host version.
+
+## Install on Windows x64
 
 1. Install Windows OpenSSH Client. You need direct, non-interactive key or agent access and a verified host key in OpenSSH’s known_hosts. OxideTerm’s stored passwords and trust decisions are separate.
 2. Disable any previous version. In **Plugin Manager → Installed → Open Directory**, create `io.github.oxide-hud` and extract the Windows ZIP into it. Check that `plugin.json` sits directly in this folder. Use **Refresh** and enable **SSH Glass Monitor**. Review the native process permissions before enabling.
@@ -40,7 +52,7 @@ The status bar follows the selected host. **Waiting** means you need to show the
 
 In **Connection**, select a host, choose **1, 2, 3, 5, 10, 15, 30 or 60 seconds** from the [**SSH poll interval** menu](overlay/evidence/settings-poll.png) and click **Save & monitor**. Each host keeps its own interval. Profiles without a saved interval use 3 seconds. Changing only the interval keeps the monitoring connection and chart history intact.
 
-**Connection** and **Overlay** stack in narrow windows. **Saved hosts** lists eight profiles per page. Hover over a shortened name or path to see the full text. **Connected** means OxideTerm has a matching SSH session. Use **Stop** on the status bar for an automatic host or in **Saved hosts** for a saved profile. This removes the saved monitoring settings for that name and leaves your SSH terminal connected.
+**Connection** and **Overlay** stack in narrow windows. **Saved hosts** lists eight profiles per page. **Connected** means OxideTerm has a matching SSH session. Use **Stop** on the status bar for an automatic host or in **Saved hosts** for a saved profile. This removes the saved monitoring settings for that name and leaves your SSH terminal connected.
 
 ### System details and preview
 
@@ -146,7 +158,7 @@ New connections and saved profiles without an explicit preference use **Prefer b
 
 **Automatic fallback**. If the host is recorded only by a hashed name, the local key is absent or encrypted, or the SSH algorithms are incompatible, Windows OpenSSH takes over for that connection. It still requires a trusted host and non-interactive access, such as an unlocked agent. The choice is temporary. Changing the disk or poll interval keeps the connection. Reconnecting or clicking **Retry** checks compatibility again. A host key mismatch, authentication rejection or network timeout ends the attempt without switching clients.
 
-**To measure Windows resource usage**, wait until the cards are stable and run [Measure-SshGlass.ps1](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.19/overlay/tools/Measure-SshGlass.ps1). It samples `oxide-hud.exe` and its direct `ssh.exe` children for 20 seconds. Use `-HudId` to select one plugin PID. `CorePct` is relative to one logical processor and `SystemPct` to the whole machine. `PrivateMiB` measures the average private working set. `WorkingSetMiB` includes shared pages and can count them multiple times. Plugin use requires no script.
+**To measure Windows resource usage**, wait until the cards are stable and run [Measure-SshGlass.ps1](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.20/overlay/tools/Measure-SshGlass.ps1). It samples `oxide-hud.exe` and its direct `ssh.exe` children for 20 seconds. Use `-HudId` to select one plugin PID. `CorePct` is relative to one logical processor and `SystemPct` to the whole machine. `PrivateMiB` measures the average private working set. `WorkingSetMiB` includes shared pages and can count them multiple times. Plugin use requires no script.
 
 ## Automatic SSH keys
 

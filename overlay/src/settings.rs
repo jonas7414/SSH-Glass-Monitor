@@ -20,7 +20,7 @@ fn register(kind: &str, id: &str, schema: Value) -> io::Result<()> {
         json!({"type":"registerContribution","registration":{"pluginId":ID,"registrationId":id,"kind":kind,"metadata":metadata}}),
     )
 }
-fn request(id: &str, ns: &str, method: &str, args: Value) -> io::Result<()> {
+pub(super) fn request(id: &str, ns: &str, method: &str, args: Value) -> io::Result<()> {
     emit(
         None,
         json!({"type":"callHostApi","requestId":id,"namespace":ns,"method":method,"args":args}),
@@ -86,8 +86,68 @@ struct Monitor {
     mounts: Vec<String>,
 }
 
+// Old hosts reject an entire contribution when any nested control is unknown.
+// Until the version reply arrives, use only controls available on every host.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+enum Layout {
+    #[default]
+    Stacked,
+    EventColumns,
+    Columns,
+    Current,
+}
+
+impl Layout {
+    fn for_version(version: &str) -> Self {
+        let release = version.split(['-', '+']).next().unwrap_or_default();
+        let mut parts = release
+            .trim_start_matches('v')
+            .split('.')
+            .map(str::parse::<u32>);
+        match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some(Ok(2)), Some(Ok(minor)), Some(Ok(patch)), None) => match (minor, patch) {
+                v if v >= (3, 3) => Self::Current,
+                v if v >= (2, 5) => Self::Columns,
+                v if v >= (2, 1) => Self::EventColumns,
+                _ => Self::Stacked,
+            },
+            _ => Self::Stacked,
+        }
+    }
+
+    fn adapt(self, controls: &mut Vec<Value>) {
+        if self == Self::Current {
+            return;
+        }
+        controls.retain_mut(|control| {
+            match control["kind"].as_str() {
+                Some("columns" | "actionRow") if self == Self::Stacked => {
+                    control["kind"] = json!("stack");
+                }
+                Some("spacer") => return false,
+                Some("readout") => {
+                    // Legacy badges have a narrow fixed width. Keep longer
+                    // messages and endpoint names in a literal text block.
+                    let text = control["text"].take();
+                    *control = if text.as_str().is_some_and(|s| s.chars().count() > 20) {
+                        json!({"kind":"code","text":text})
+                    } else {
+                        json!({"kind":"statusBadge","label":text,"size":"small","tone":"neutral"})
+                    };
+                }
+                _ => {}
+            }
+            if let Some(children) = control.get_mut("children").and_then(Value::as_array_mut) {
+                self.adapt(children);
+            }
+            true
+        });
+    }
+}
+
 #[derive(Default)]
 pub struct Settings {
+    layout: Layout,
     pub saved: Value,
     hosts: BTreeMap<String, Value>,
     selected: String,
@@ -107,15 +167,26 @@ pub struct Settings {
     pub retry: Option<Key>,
 }
 impl Settings {
+    pub fn needs_session_events(&self) -> bool {
+        matches!(self.layout, Layout::Stacked | Layout::EventColumns)
+    }
+
     pub fn start(&mut self) -> io::Result<()> {
         self.opacity = 65;
-        emit(
-            None,
-            json!({"type":"registerContribution","registration":{
-                "pluginId":ID,"registrationId":"glass-theme","kind":"event-subscription",
-                "metadata":{"event":"app.themeChanged"}
-            }}),
-        )?;
+        let subscribe = |id: &str, event: &str| {
+            emit(
+                None,
+                json!({"type":"registerContribution","registration":{
+                    "pluginId":ID, "registrationId":id, "kind":"event-subscription",
+                    "metadata":{"event":event}
+                }}),
+            )
+        };
+        subscribe("glass-theme", "app.themeChanged")?;
+        if self.needs_session_events() {
+            subscribe("glass-sessions", "sessions.treeChanged")?;
+            subscribe("glass-layout", "ui.layoutChanged")?;
+        }
         register(
             "sidebar-panel",
             PANEL,
@@ -205,7 +276,15 @@ impl Settings {
         shared.lock().unwrap().preview = self.actual_size.then(|| self.preview());
     }
     pub fn response(&mut self, id: &str, r: &Value) -> io::Result<()> {
-        if id == "load-glass" && !self.ready {
+        if id == "glass-host-version" && r["status"] == "ok" {
+            let layout = Layout::for_version(r["value"].as_str().unwrap_or_default());
+            if self.layout != layout {
+                self.layout = layout;
+                if self.ready {
+                    self.render()?;
+                }
+            }
+        } else if id == "load-glass" && !self.ready {
             let value = &r["value"];
             if r["status"] != "ok"
                 || !(value.is_null()
@@ -643,6 +722,7 @@ impl Settings {
         if let Some(saved) = self.saved_profiles() {
             controls.push(saved);
         }
+        self.layout.adapt(&mut controls);
         let schema = json!({"kind":"form","componentVersion":1,"title":TITLE,
             "sections":[{"id":"profiles","controls":controls}]});
         if self.last != schema {
@@ -653,7 +733,12 @@ impl Settings {
     }
     fn save(&mut self, cfg: Value) -> io::Result<()> {
         self.verify = 0;
-        self.notice = "Saving…".into();
+        self.notice = if self.needs_session_events() {
+            "Return to the terminal to finish saving."
+        } else {
+            "Saving…"
+        }
+        .into();
         request(
             "write-glass",
             "storage",
@@ -794,6 +879,68 @@ mod tests {
     use super::*;
     fn change(s: &mut Settings, id: &str, value: &str) {
         s.event(&json!({"name":"ui.event","payload":{"surfaceKind":"tab","surfaceId":TAB,"type":"change","controlId":id,"value":value}})).unwrap();
+    }
+
+    #[test]
+    fn settings_use_only_controls_supported_by_the_host() {
+        let mut s = Settings::default();
+        let endpoint = json!({"host":"localhost","port":22,"username":"dev","mount":"/data"});
+        let saved = json!({"hosts":{"lab":endpoint}});
+        s.response("load-glass", &json!({"status":"ok","value":saved}))
+            .unwrap();
+        let tree = json!([{"label":"lab","id":"n","connectionId":"c","connectionState":"active",
+            "host":"localhost","port":22,"username":"dev","terminalIds":["1"]}]);
+        s.refresh(&tree).unwrap();
+        change(&mut s, "pollSeconds", "60");
+        let draft = s.draft.clone();
+        // Version discovery can finish after storage and the first user edit.
+        for (version, expected) in [
+            ("2.0.10", Layout::Stacked),
+            ("2.2.0", Layout::Stacked),
+            ("2.2.1", Layout::EventColumns),
+            ("2.2.4", Layout::EventColumns),
+            ("2.2.5", Layout::Columns),
+            ("2.3.2", Layout::Columns),
+            ("2.3.3", Layout::Current),
+            ("2.6.0", Layout::Current),
+            ("2.7.0-beta.2", Layout::Current),
+            ("invalid", Layout::Stacked),
+        ] {
+            s.response(
+                "glass-host-version",
+                &json!({"status":"ok","value":version}),
+            )
+            .unwrap();
+            assert_eq!(s.layout, expected);
+            let schema = s.last.to_string();
+            for kind in ["readout", "spacer"] {
+                assert_eq!(
+                    schema.contains(&format!(r#""kind":"{kind}""#)),
+                    expected == Layout::Current
+                );
+            }
+            for kind in ["columns", "actionRow"] {
+                assert_eq!(
+                    schema.contains(&format!(r#""kind":"{kind}""#)),
+                    expected != Layout::Stacked
+                );
+            }
+            for id in [
+                "save",
+                "builtInSsh",
+                "host",
+                "disk",
+                "remove-0",
+                "opacity",
+                "pollSeconds",
+            ] {
+                assert!(schema.contains(&format!(r#""id":"{id}""#)));
+            }
+            assert!(schema.contains("dev@localhost") && schema.contains("/data"));
+            assert_eq!(s.draft, draft);
+            assert_eq!(s.saved, saved);
+            assert!(s.pending.is_none());
+        }
     }
 
     #[test]
