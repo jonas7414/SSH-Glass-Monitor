@@ -4,6 +4,7 @@ import ctypes as ct
 import json
 import os
 import subprocess
+import sys
 import time
 import traceback
 from ctypes import wintypes as wt
@@ -42,9 +43,13 @@ def rect(h):
     return (r.left, r.top, r.right, r.bottom)
 
 
-def click(x, y):
+def click(x, y, *, popup=None):
     u.SetCursorPos(x, y)
-    time.sleep(0.18)
+    if popup:
+        # Moving away dismisses a tooltip on the next frame. Click immediately.
+        assert u.IsWindowVisible(popup)
+    else:
+        time.sleep(0.18)
     u.mouse_event(2, 0, 0, 0, 0)
     time.sleep(0.08)
     u.mouse_event(4, 0, 0, 0, 0)
@@ -53,6 +58,46 @@ def click(x, y):
 
 samples = []
 shells = []
+reports = []
+DETAILS = "--details" in sys.argv
+# A hosted Windows runner has no Linux utmp database. Use reserved addresses
+# and a fixed pair of login records instead of disclosing real user identities.
+LOGINS = "A alex 2026-01-20 09:10 (192.0.2.24)\nA sam 2026-01-20 10:45 (2001:db8::18)\nU 2 2\n"
+
+
+async def process_report(metric):
+    import asyncio
+
+    import psutil
+
+    # Only short process names are exported. Use the runner's own counters.
+    def snapshot():
+        values = {}
+        for p in psutil.process_iter(["pid", "name", "cpu_times", "memory_info", "create_time"]):
+            info = p.info
+            cpu = info["cpu_times"]
+            mem = info["memory_info"]
+            if p.pid and cpu and mem and info["name"]:
+                values[(p.pid, info["create_time"])] = (cpu.user + cpu.system, mem.rss, info["name"])
+        return values
+
+    before = snapshot()
+    start = time.monotonic()
+    if metric == "pc":
+        await asyncio.sleep(0.25)
+    current = snapshot() if metric == "pc" else before
+    elapsed = time.monotonic() - start
+    total = psutil.virtual_memory().total
+    ranked = []
+    for key, (cpu, rss, name) in current.items():
+        if key not in before:
+            continue
+        usage = max(0, cpu - before[key][0]) / elapsed if metric == "pc" else rss / total
+        ranked.append((usage * 100, key[0], name))
+    rows = sorted(ranked, reverse=True)[:5]
+    assert len(rows) == 5
+    reports.append(metric)
+    return "".join(f"P {pid} {value:.6f} {name}\n" for value, pid, name in rows) + "END\n"
 
 
 def setup_endpoint():
@@ -98,7 +143,7 @@ def setup_endpoint():
                         break
                     # Only count individual test keystrokes. A shell also receives
                     # automated probe commands with random marker strings.
-                    if data in ("x", "a", "b", "c"):
+                    if len(data) == 1 and "a" <= data <= "z":
                         received.append(data)
                         process.stdout.write(data)
                 except asyncssh.TerminalSizeChanged:
@@ -111,8 +156,13 @@ def setup_endpoint():
             process.exit(1)
             return
         async for tick in process.stdin:
-            if tick.strip():
-                break
+            request = tick.strip()
+            if request in ("pc", "pm"):
+                process.stdout.write(await process_report(request))
+                continue
+            if request not in ("", "u"):
+                raise ValueError("Unexpected sampling flags")
+            logins = LOGINS if request == "u" else ""
             cpu = psutil.cpu_times()
             total = round((cpu.user + cpu.system + cpu.idle) * 1000)
             idle = round(cpu.idle * 1000)
@@ -122,7 +172,7 @@ def setup_endpoint():
             sample = (
                 f"C {total} {idle}\nM {mem.total // 1024} {mem.available // 1024}\n"
                 f"N {net.bytes_recv} {net.bytes_sent}\nT {time.time() - psutil.boot_time():.1f}\n"
-                f"D {round(disk.percent)}% {disk.total // 1024} {disk.used // 1024} {disk.free // 1024} /\nEND\n"
+                f"D {round(disk.percent)}% {disk.total // 1024} {disk.used // 1024} {disk.free // 1024} /\n{logins}END\n"
             )
             process.stdout.write(sample)
             samples.append((time.monotonic(), process.get_extra_info("sockname")[1], sample))
@@ -311,6 +361,73 @@ def type_key(*keys):
     time.sleep(0.35)
 
 
+def verify_details(owner, card, destination, upper, lower):
+    # Do not count a spinner, an empty ranking, or a stale CPU popup as a pass.
+    # The measured heights include the header, divider and all data lines.
+    x, y, right, bottom = rect(card)
+    assert (right - x, bottom - y) == (282, 170), (rect(card), samples[-1])
+    assert not reports and LOGINS in samples[-1][-1]
+    top = "SSH Glass top processes"
+    users = "SSH Glass login details"
+
+    def visible(name):
+        popup = u.FindWindowW("OxideGlassV1", name)
+        return popup if popup and u.IsWindowVisible(popup) else None
+
+    def leave():
+        u.SetCursorPos(485, 520)
+        time.sleep(0.35)
+        assert not visible(top) and not visible(users)
+
+    for name, dy, caption, metric, height, keys in [
+        ("cpu", 42, top, "pc", 153, "defgh"),
+        ("ram", 64, top, "pm", 153, "ijklm"),
+        ("users", 153, users, None, 149, "nopqr"),
+    ]:
+        leave()
+        click(485, 520)
+        assert destination(keys[0]) is lower
+        count = len(reports)
+        point = (x + 28, y + dy)
+        u.SetCursorPos(*point)
+        for _ in range(60):
+            tip = visible(caption)
+            if tip:
+                left, t, r, b = rect(tip)
+                if b - t == height and r - left == 282:
+                    break
+            time.sleep(0.1)
+        else:
+            raise AssertionError((name, rect(tip) if tip else None, reports))
+        if metric:
+            assert reports[count:] and set(reports[count:]) == {metric}
+        else:
+            assert len(reports) == count
+        assert u.GetForegroundWindow() == owner
+        assert destination(keys[1]) is lower and visible(caption) == tip
+        save_window(name, owner)
+        # A real click on the row must reach the top SSH terminal.
+        click(*point)
+        assert destination(keys[2]) is upper
+        leave()
+        click(485, 520)
+        assert destination(keys[3]) is lower
+        # Approach from the chart/value end too, then click through the
+        # details popup itself, inside the upper pane above the splitter.
+        u.SetCursorPos(x + 215, y + dy)
+        time.sleep(1.1)
+        tip = visible(caption)
+        assert tip and rect(tip)[3] - rect(tip)[1] == height
+        left, t, r, b = rect(tip)
+        assert t + 20 < 350
+        click(left + 50, t + 20, popup=tip)
+        assert destination(keys[4]) is upper
+        leave()
+        log(f"PASS {name}: populated detail, focus retained, row and popup click-through, dismissed")
+    log(f"SSH input received: upper={''.join(upper)} lower={''.join(lower)}")
+    assert "".join(upper) == "xcfhkmpr" and "".join(lower) == "abdegijlnoq"
+
+
 def split_hover(owner):
     def destination(key):
         type_key(ord(key.upper()))
@@ -373,6 +490,8 @@ def split_hover(owner):
     assert lower == ["a", "b"] and upper == ["x", "c"], (upper, lower)
     log("Click-through confirmed. Lower terminal received a and b, upper received c after click.")
     u.SetCursorPos(485, 520)
+    if DETAILS:
+        verify_details(owner, card, destination, upper, lower)
 
 
 def test():
@@ -394,11 +513,19 @@ def test():
     }
     (DATA / "settings.json").write_text(json.dumps({"version": 1, "settings": settings}))
     config = setup_endpoint()
+    if DETAILS:
+        host = {key: config["connections"][0][key] for key in ("host", "port", "username")}
+        host.update(showUsers=True, showCpuTop=True, showRamTop=True)
+        profile = {"hosts": {"Loopback": host}, "opacity": 65}
+        storage = {PLUGIN.name: {"glassProfiles": profile}}
+        (DATA / "plugin-config.json").write_text(json.dumps({"version": 1, "storage": storage}))
     with ZipFile(ZIP) as archive:
         archive.extractall(PLUGIN)
     app, owner, hud = launch(config, True)
     split_hover(owner)
     close(app)
+    if DETAILS:
+        return
     app, owner, hud = launch(config)
     original = inspect("default", owner, hud)
     u.MoveWindow(owner, 48, 52, 840, 586, True)
