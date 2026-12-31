@@ -25,14 +25,11 @@ async def run_mode(directory, builtin, report):
     rejected = 0
     identity = directory / "identity"
     known = directory / "known_hosts"
-    key = asyncssh.generate_private_key("ssh-ed25519")
-    identity.write_bytes(key.export_private_key())
-    # Windows OpenSSH requires the private key to be accessible only to its owner.
-    account = subprocess.check_output(["whoami"], text=True).strip()
-    subprocess.run(["icacls", str(identity), "/inheritance:r", "/grant:r",
-                    f"{account}:(R)"], check=True)
+    ssh_dir = Path(os.environ["SystemRoot"]) / "System32/OpenSSH"
+    # Exercise the runner's own key format and Windows file permissions.
+    subprocess.run([str(ssh_dir / "ssh-keygen.exe"), "-q", "-t", "ed25519",
+                    "-N", "", "-f", str(identity)], check=True)
     public = directory / "identity.pub"
-    public.write_bytes(key.export_public_key())
     server_key = asyncssh.generate_private_key("ssh-ed25519")
 
     async def respond(process):
@@ -104,6 +101,8 @@ async def run_mode(directory, builtin, report):
             if line.startswith(b"frames "):
                 _, count, seconds, presented = line.split()
                 intervals.append([int(count), float(seconds), int(presented)])
+            elif len(errors) < 4:
+                errors.append(line.decode(errors="replace").strip()[:200])
 
     async def pump():
         while True:
@@ -111,6 +110,7 @@ async def run_mode(directory, builtin, report):
             await asyncio.sleep(.02)
 
     intervals = []
+    errors = []
     tasks = [asyncio.create_task(f()) for f in (pump, protocol, frame_counts)]
     try:
         deadline = time.monotonic() + 50
@@ -121,7 +121,7 @@ async def run_mode(directory, builtin, report):
                     raise RuntimeError("Test host stopped")
             if time.monotonic() > deadline:
                 raise RuntimeError(f"Missing cards. Logins {len(logins)}, polls {sum(polls.values())}, "
-                                   f"unexpected commands {rejected}")
+                                   f"unexpected commands {rejected}. {' '.join(errors)}")
             await asyncio.sleep(.25)
         intervals.clear()
         previous = polls.copy()
@@ -165,7 +165,7 @@ async def main():
     report = {}
     for mode in (False, True):
         try:
-            with tempfile.TemporaryDirectory() as name:
+            with tempfile.TemporaryDirectory(dir=os.getenv("RUNNER_TEMP")) as name:
                 await run_mode(Path(name), mode, report)
         except Exception as exc:
             report[str(mode)] = dict(error=str(exc))

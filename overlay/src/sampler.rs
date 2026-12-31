@@ -391,7 +391,11 @@ fn spawn(
             .arg(script)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(if cfg!(feature = "frame-metrics") {
+                Stdio::inherit()
+            } else {
+                Stdio::null()
+            })
             .spawn()?;
         let mut input = child.stdin.take().unwrap();
         let mut stream = io::BufReader::with_capacity(1024, child.stdout.take().unwrap());
