@@ -34,7 +34,7 @@ jobs:
           $exe = Join-Path $env:LOCALAPPDATA 'Programs\OxideTerm\oxideterm-native.exe'
           $hash = (Get-FileHash $exe).Hash
           Write-Host "::notice title=Installer::Official 2.6.0 x64 installed. EXE SHA256 $hash"
-          python -m pip install --quiet pillow asyncssh
+          python -m pip install --quiet pillow asyncssh psutil
       - name: Check the installed application
         run: python -u overlay/tools/verify_installed.py
       - uses: actions/upload-artifact@v4

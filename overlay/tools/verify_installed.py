@@ -47,7 +47,8 @@ def capture(name):
     img = ImageGrab.grab(include_layered_windows=True)
     img.save(OUT / (name + ".png"))
     buf = io.BytesIO()
-    img.thumbnail((640, 480))
+    img = img.crop((8, 8, 1016, 712))
+    img.thumbnail((760, 560))
     img.quantize(28).save(buf, format="PNG", optimize=True)
     log(f"{name} {title(h)} {rect(h)}")
     data = base64.b64encode(buf.getvalue()).decode()
@@ -79,7 +80,10 @@ def test():
         u.MoveWindow(h, 0, 0, min(width, 1152), min(height-44, 720), True)
     time.sleep(1)
     if title(h) == "OxideTerm":
-        click(21, 164)
+        click(176, 661)
+        time.sleep(1)
+        click(29, 172)
+        u.SetCursorPos(16, 614)
         capture('manager')
 
 
