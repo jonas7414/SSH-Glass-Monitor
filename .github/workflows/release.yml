@@ -191,6 +191,7 @@ jobs:
           if [[ -z "$PREVIOUS_SHA" ]]; then
             gh release create "$tag" dist/* --draft --target "$GITHUB_SHA" \
               --title "SSH Glass Monitor $tag" --notes-file RELEASE.md
+            gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$tag\")" > draft.json
           else
             # Refresh only an explicitly selected, unpublished draft of this version.
             [[ "$PREVIOUS_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -205,11 +206,11 @@ jobs:
             jq -e --arg sha "$PREVIOUS_SHA" '.draft and .target_commitish == $sha' previous.json
             diff <(jq -r '.assets[].name' previous.json | sort) <(find dist -type f -printf '%f\n' | sort)
             gh release upload "$tag" dist/* --clobber
-            gh api -X PATCH "$releases/$id" -F draft=true -f target_commitish="$GITHUB_SHA" \
-              -F body=@RELEASE.md --silent
+            # GitHub can reset a draft to an untagged name when tag_name is omitted.
+            gh api -X PATCH "$releases/$id" -F draft=true -f tag_name="$tag" -f target_commitish="$GITHUB_SHA" \
+              -F body=@RELEASE.md > draft.json
           fi
-          gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$tag\")" > draft.json
-          jq -e --arg sha "$GITHUB_SHA" '.draft and (.prerelease | not) and .target_commitish == $sha and (.assets | length == 5)' draft.json
+          jq -e --arg tag "$tag" --arg sha "$GITHUB_SHA" '.draft and .tag_name == $tag and (.prerelease | not) and .target_commitish == $sha and (.assets | length == 5)' draft.json
           mkdir checked
           for path in dist/*; do
             name=$(basename "$path")
