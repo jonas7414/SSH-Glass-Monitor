@@ -17,11 +17,13 @@ jobs:
             first: ram
           - group: users
             first: users
+          - group: refreshed
+            first: refreshed
     name: Verify ${{ matrix.group }} frames
     steps:
       - uses: actions/download-artifact@v4
         with:
-          run-id: 52930189286
+          run-id: 52930655972
           github-token: ${{ github.token }}
           name: windows-layout
           path: evidence
