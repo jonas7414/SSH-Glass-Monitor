@@ -98,7 +98,7 @@ def setup_endpoint():
                         break
                     # Only count individual test keystrokes. A shell also receives
                     # automated probe commands with random marker strings.
-                    if data in ("a", "b", "c"):
+                    if data in ("x", "a", "b", "c"):
                         received.append(data)
                         process.stdout.write(data)
                 except asyncssh.TerminalSizeChanged:
@@ -312,20 +312,31 @@ def type_key(*keys):
 
 
 def split_hover(owner):
-    before = len(shells)
+    def destination(key):
+        type_key(ord(key.upper()))
+        for _ in range(20):
+            receivers = [stream for stream in shells if key in stream]
+            if receivers:
+                assert len(receivers) == 1, receivers
+                return receivers[0]
+            time.sleep(0.1)
+        raise RuntimeError(f"No SSH terminal received {key!r}, keystrokes {shells!r}")
+
     click(485, 180)
     type_key(0x11, 0x10, ord("D"))  # Ctrl+Shift+D splits the SSH pane vertically.
     for _ in range(50):
-        if len(shells) > before:
+        if title(owner) == "Loopback (2)":
             break
         time.sleep(0.2)
     time.sleep(3)
-    log(f"Split title {title(owner)} opened {len(shells) - before} more SSH terminals")
-    assert len(shells) == before + 1
+    assert title(owner) == "Loopback (2)", title(owner)
+    # OxideTerm can open additional SSH shells for capability probes. Identify
+    # each pane by an actual keystroke, independently of shell creation order.
+    click(485, 180)
+    upper = destination("x")
     click(485, 520)
-    lower, upper = shells[-1], shells[-2]
-    type_key(ord("A"))
-    assert lower == ["a"] and not upper, (upper, lower)
+    lower = destination("a")
+    assert upper is not lower
     card = u.FindWindowW("OxideGlassV1", "SSH Glass")
     assert card and u.IsWindowVisible(card)
     x, y, r, _ = rect(card)
@@ -350,16 +361,16 @@ def split_hover(owner):
         time.sleep(0.75)
         checks[name] = details()
         assert u.GetForegroundWindow() == owner
-    type_key(ord("B"))
+    assert destination("b") is lower
     log(f"Disk hover with lower pane active {checks} keyboard {upper!r} {lower!r}")
-    assert lower == ["a", "b"] and not upper, (upper, lower)
+    assert lower == ["a", "b"] and upper == ["x"], (upper, lower)
     assert all(checks.values()), checks
     # Clicking the bar should reach the upper terminal. Hover alone should not.
     assert details()
     save_window("split", owner)
     click(x + (r - x) * 186 // 282, y + (r - x) * 133 // 282)
-    type_key(ord("C"))
-    assert lower == ["a", "b"] and upper == ["c"], (upper, lower)
+    assert destination("c") is upper
+    assert lower == ["a", "b"] and upper == ["x", "c"], (upper, lower)
     log("Click-through confirmed. Lower terminal received a and b, upper received c after click.")
     u.SetCursorPos(485, 520)
 
