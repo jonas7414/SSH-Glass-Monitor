@@ -47,12 +47,12 @@ def capture(name):
     img = ImageGrab.grab(include_layered_windows=True)
     img.save(OUT / (name + ".png"))
     buf = io.BytesIO()
-    img.thumbnail((1100, 850))
-    img.quantize(80).save(buf, format="PNG", optimize=True)
+    img.thumbnail((640, 480))
+    img.quantize(28).save(buf, format="PNG", optimize=True)
     log(f"{name} {title(h)} {rect(h)}")
     data = base64.b64encode(buf.getvalue()).decode()
-    for i in range(0, len(data), 45000):
-        print(f"::notice title=Screen-{name}-{i}::{data[i:i+45000]}", flush=True)
+    for i in range(0, len(data), 3984):
+        print(f"::notice title=Screen-{name}-{i}::{data[i:i+3984]}", flush=True)
 
 
 def click(x, y):
@@ -77,7 +77,7 @@ def test():
     h = u.GetForegroundWindow()
     if title(h) == "OxideTerm":
         u.MoveWindow(h, 0, 0, min(width, 1152), min(height-44, 720), True)
-    capture('home')
+    time.sleep(1)
     if title(h) == "OxideTerm":
         click(21, 164)
         capture('manager')
