@@ -192,7 +192,7 @@ impl Settings {
             PANEL,
             json!({"kind":"form","title":"SSH Glass","sections":[{"id":"glass","controls":[
                {"kind":"row","children":[{"kind":"button","id":"open","label":"Settings","icon":"settings","variant":"outline","size":"small"}]},
-               {"kind":"markdown","text":"Monitoring starts automatically on visible SSH terminals. Drag the six-dot handle to move the overlay. Right-click it to reset."}
+               {"kind":"markdown","text":"Monitoring starts automatically on visible SSH terminals. Drag the six dots to move or the lower-left corner to resize. Each server remembers its layout. Right-click the dots to reset."}
             ]}]}),
         )?;
         self.render()?;
@@ -273,7 +273,11 @@ impl Settings {
 
     #[cfg(windows)]
     pub fn sync_preview(&self, shared: &Shared) {
-        shared.lock().unwrap().preview = self.actual_size.then(|| self.preview());
+        let mut state = shared.lock().unwrap();
+        if self.ready && state.placements.is_none() {
+            state.placements = Some(placement::Book::load(&self.saved["placements"]));
+        }
+        state.preview = self.actual_size.then(|| self.preview());
     }
     pub fn response(&mut self, id: &str, r: &Value) -> io::Result<()> {
         if id == "glass-host-version" && r["status"] == "ok" {
@@ -395,15 +399,24 @@ impl Settings {
         }
         Ok(())
     }
-    // Apply menu selections only to the current session, and batch simultaneous
-    // changes into one verified storage write. Never hold the lock during I/O.
-    pub fn sync_disks(&mut self, shared: &Shared) -> io::Result<()> {
+    // Batch disk selections and completed placement gestures into one verified
+    // write. Only disk selections can create a saved monitoring profile.
+    // Never hold the lock during I/O.
+    pub fn sync_controls(&mut self, shared: &Shared) -> io::Result<()> {
         if self.pending.is_some() {
             return Ok(());
         }
         let mut changes = vec![];
+        #[cfg(any(windows, test))]
+        let placement_changes;
+        #[cfg(not(any(windows, test)))]
+        let placement_changes: Option<Value> = None;
         {
             let mut state = shared.lock().unwrap();
+            #[cfg(any(windows, test))]
+            {
+                placement_changes = state.placements.as_mut().and_then(placement::Book::changes);
+            }
             let State { targets, stats, .. } = &mut *state;
             for (name, key) in targets {
                 let Some(series) = stats.get_mut(key) else {
@@ -423,10 +436,13 @@ impl Settings {
                 }
             }
         }
-        if changes.is_empty() {
+        if changes.is_empty() && placement_changes.is_none() {
             return Ok(());
         }
         let mut cfg = self.saved.clone();
+        if let Some(rows) = placement_changes {
+            cfg["placements"] = rows;
+        }
         for (name, path) in changes {
             // A first explicit disk selection promotes an automatic session
             // to a saved profile. Never persist the settings editor's draft.
@@ -1205,14 +1221,14 @@ mod tests {
             series.disks.insert("/data".into(), Disk::percent(84));
             series.choose("/data".into());
         }
-        s.sync_disks(&shared).unwrap();
+        s.sync_controls(&shared).unwrap();
         let written = s.pending.clone().unwrap();
         assert_eq!(written["hosts"]["beta"]["mount"], "/data");
         assert_eq!(written["hosts"]["alpha"]["mount"], "/");
         assert_eq!(s.saved["hosts"]["beta"]["mount"], "/");
         s.response("verify-0", &json!({"status":"ok","value":written}))
             .unwrap();
-        s.sync_disks(&shared).unwrap();
+        s.sync_controls(&shared).unwrap();
         assert_eq!(s.saved, written);
         assert!(s.pending.is_none());
     }
@@ -1276,7 +1292,7 @@ mod tests {
         change(&mut s, "pollSeconds", "60");
         let shared = Shared::default();
         sampler::sync(&shared, &mut sampler::Workers::default(), &tree, &s.saved);
-        s.sync_disks(&shared).unwrap();
+        s.sync_controls(&shared).unwrap();
         assert!(s.pending.is_none());
         // A hidden terminal has no sampler or series yet. Simulate the
         // allocation that happens when its window becomes visible.
@@ -1286,7 +1302,7 @@ mod tests {
             let key = state.targets["lab"].clone();
             state.stats.entry(key).or_default();
         }
-        s.sync_disks(&shared).unwrap();
+        s.sync_controls(&shared).unwrap();
         {
             let mut state = shared.lock().unwrap();
             let series = state.stats.values_mut().next().unwrap();
@@ -1295,7 +1311,7 @@ mod tests {
             series.disks.insert("/data".into(), Disk::percent(60));
             series.choose("/data".into());
         }
-        s.sync_disks(&shared).unwrap();
+        s.sync_controls(&shared).unwrap();
         assert_eq!(
             s.pending.unwrap()["hosts"]["lab"],
             json!({"host":"localhost","port":2222,"username":"dev","mount":"/data"})

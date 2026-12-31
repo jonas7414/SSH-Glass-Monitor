@@ -1,0 +1,312 @@
+"""Exercise the actual installed x64 application on a disposable Windows runner."""
+import base64
+import ctypes as ct
+from ctypes import wintypes as wt
+import sys
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+import traceback
+from zipfile import ZipFile
+
+from PIL import ImageGrab
+
+ROOT = Path.cwd()
+DATA = Path(os.environ["APPDATA"]) / "OxideTerm"
+EXE = Path(os.environ["LOCALAPPDATA"]) / "Programs/OxideTerm/oxideterm-native.exe"
+ZIP, = (ROOT / "dist").glob("SSH-Glass-*-Windows-x64.zip")
+OUT = ROOT / "evidence"
+OUT.mkdir(exist_ok=True)
+PLUGIN = DATA / "plugins/io.github.oxide-hud"
+u = ct.windll.user32
+u.SetProcessDPIAware()
+u.GetForegroundWindow.restype = wt.HWND
+u.GetWindowTextW.argtypes = (wt.HWND, wt.LPWSTR, ct.c_int)
+width, height = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
+
+
+def log(message):
+    print(f"::notice title=Test::{message}", flush=True)
+
+
+def title(h):
+    text = ct.create_unicode_buffer(256)
+    u.GetWindowTextW(h, text, len(text))
+    return text.value
+
+
+def rect(h):
+    r = wt.RECT()
+    u.GetWindowRect(h, ct.byref(r))
+    return (r.left, r.top, r.right, r.bottom)
+
+
+def click(x, y):
+    u.SetCursorPos(x, y)
+    time.sleep(.18)
+    u.mouse_event(2, 0, 0, 0, 0)
+    time.sleep(.08)
+    u.mouse_event(4, 0, 0, 0, 0)
+    time.sleep(.4)
+
+
+samples = []
+
+
+def setup_endpoint():
+    # Both real clients use a throwaway identity on a clean hosted runner.
+    import asyncssh
+    import asyncio
+    import psutil
+    import threading
+    import uuid
+
+    profile = Path(os.environ["USERPROFILE"]) / ".ssh"
+    profile.mkdir(exist_ok=True)
+    key = profile / "id_ed25519"
+    if key.exists():
+        raise RuntimeError("Expected a fresh runner without a client identity")
+    client = asyncssh.generate_private_key("ssh-ed25519")
+    client.write_private_key(key)
+    public = profile / "id_ed25519.pub"
+    client.write_public_key(public)
+    server = asyncssh.generate_private_key("ssh-ed25519")
+    ready = threading.Event()
+    script = (ROOT / "overlay/src/sample.sh").read_text().strip()
+    port = 22983
+    addr = "127.0.0.1"
+    with (profile / "known_hosts").open("ab") as dest:
+        for number in (port, port+1):
+            dest.write(f"[{addr}]:{number} ".encode() + server.export_public_key())
+
+    async def respond(process):
+        if not process.command:
+            process.stdout.write("Windows CI  |  SSH connection established\r\n"
+                                 "Monitoring live host counters over loopback SSH\r\n\r\n"
+                                 "monitor@loopback $ ")
+            await process.stdin.read()
+            return
+        # Reject unrelated commands. The Windows runner provides the same
+        # counter format as Linux /proc and df, measured at every real poll.
+        if process.command.replace("\r", "").strip() != script:
+            process.exit(1)
+            return
+        async for tick in process.stdin:
+            if tick.strip():
+                break
+            cpu = psutil.cpu_times()
+            total = round((cpu.user + cpu.system + cpu.idle) * 1000)
+            idle = round(cpu.idle * 1000)
+            mem = psutil.virtual_memory()
+            net = psutil.net_io_counters()
+            disk = psutil.disk_usage(EXE.anchor)
+            sample = (f"C {total} {idle}\nM {mem.total // 1024} {mem.available // 1024}\n"
+                      f"N {net.bytes_recv} {net.bytes_sent}\nT {time.time()-psutil.boot_time():.1f}\n"
+                      f"D {round(disk.percent)}% {disk.total//1024} {disk.used//1024} {disk.free//1024} /\nEND\n")
+            process.stdout.write(sample)
+            samples.append((time.monotonic(), process.get_extra_info("sockname")[1], sample))
+
+    async def listen():
+        listener = await asyncssh.listen(addr, port, server_host_keys=[server],
+                                         authorized_client_keys=str(public),
+                                         process_factory=respond)
+        second = await asyncssh.listen(addr, port+1, server_host_keys=[server],
+                                       authorized_client_keys=str(public),
+                                       process_factory=respond)
+        ready.set()
+        await asyncio.gather(listener.wait_closed(), second.wait_closed())
+
+    threading.Thread(target=asyncio.run, args=(listen(),), daemon=True).start()
+    assert ready.wait(8), "SSH server unavailable"
+    uid = str(uuid.uuid4())
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    profile_data = dict(id=uid, version=1, name="Loopback", host=addr, port=port,
+                        username="monitor", auth=dict(type="key", key_path=str(key),
+                                                      has_passphrase=False),
+                        options=dict(keep_alive_interval=0, compression=False,
+                                     agent_forwarding=False, ssh_algorithms={}),
+                        created_at=stamp, updated_at=stamp, last_used_at=stamp)
+    return dict(version=1, connections=[profile_data], groups=[], recent=[uid])
+
+
+u.FindWindowW.argtypes = (wt.LPCWSTR, wt.LPCWSTR)
+u.FindWindowW.restype = wt.HWND
+results = {}
+
+
+def save_window(name, hwnd):
+    box = rect(hwnd)
+    img = ImageGrab.grab(include_layered_windows=True).crop(box)
+    img.save(OUT / (name + ".png"))
+    img.save(OUT / (name + ".webp"), lossless=True, method=6)
+    return img
+
+
+def launch(config, first=False):
+    (DATA / "connections.json").write_text(json.dumps(config))
+    app = subprocess.Popen([EXE])
+    time.sleep(7)
+    hwnd = u.GetForegroundWindow()
+    assert title(hwnd) == "OxideTerm", (app.poll(), title(hwnd))
+    u.MoveWindow(hwnd, 0, 0, 1024, 720, True)
+    time.sleep(1)
+    if first:
+        click(176, 661)
+        time.sleep(1)
+        click(29, 194)
+        time.sleep(1)
+        assert title(hwnd) == "Plugin Manager"
+        click(892, 439)
+        time.sleep(2)
+        click(442, 46)
+        time.sleep(1)
+    samples.clear()
+    click(427, 520)
+    u.SetCursorPos(180, 610)
+    for _ in range(60):
+        h = u.FindWindowW("OxideGlassV1", "SSH Glass")
+        if len(samples) >= 3 and h and u.IsWindowVisible(h):
+            break
+        time.sleep(.4)
+    else:
+        raise RuntimeError(f"No HUD, SSH polls {len(samples)}, foreground {title(hwnd)}")
+    import psutil
+    pid = wt.DWORD()
+    u.GetWindowThreadProcessId(h, ct.byref(pid))
+    child = psutil.Process(pid.value)
+    assert Path(child.exe()).samefile(PLUGIN / "bin/oxide-hud.exe")
+    assert child.ppid() == app.pid and title(hwnd) == "Loopback"
+    assert samples[-1][1] == config["connections"][0]["port"]
+    return app, hwnd, h
+
+
+def inspect(name, owner, hud, save=True):
+    time.sleep(1)
+    assert title(u.GetForegroundWindow()) == "Loopback" and u.IsWindowVisible(hud)
+    box = wt.RECT()
+    u.GetClientRect(owner, ct.byref(box))
+    origin = wt.POINT()
+    u.ClientToScreen(owner, ct.byref(origin))
+    l, t, r, b = rect(hud)
+    gap = origin.x + box.right - r
+    dpi = u.GetDpiForWindow(owner)
+    results[name] = dict(screen=[u.GetSystemMetrics(i) for i in (0, 1)], window=rect(owner),
+                         card=[l, t, r, b], gap=gap, dpi=dpi, port=samples[-1][1])
+    log(f"{name} {results[name]}")
+    if save:
+        save_window(name, owner)
+    assert l >= origin.x and t >= origin.y and b <= origin.y + box.bottom
+    assert gap >= 50*dpi/96
+    return l, t, r, b
+
+
+def drag(x, y, dx, dy):
+    u.SetCursorPos(x, y)
+    time.sleep(.25)
+    u.mouse_event(2, 0, 0, 0, 0)
+    time.sleep(.15)
+    for i in range(1, 17):
+        u.SetCursorPos(x+dx*i//16, y+dy*i//16)
+        time.sleep(.04)
+    u.mouse_event(4, 0, 0, 0, 0)
+    time.sleep(.3)
+    u.SetCursorPos(166, 610)
+
+
+def resize_desktop(owner, hud):
+    import win32api
+    import win32con
+    original = win32api.EnumDisplaySettings(None, win32con.ENUM_CURRENT_SETTINGS)
+    modes = {}
+    for i in range(500):
+        try:
+            m = win32api.EnumDisplaySettings(None, i)
+        except Exception:
+            break
+        if m.BitsPerPel == 32:
+            modes[(m.PelsWidth, m.PelsHeight)] = m
+    log(f"Available display modes {list(modes)[:24]}")
+    try:
+        for w, h in [(1280, 720), (1366, 768), (1600, 900), (1920, 1080)]:
+            if (w,h) in modes and win32api.ChangeDisplaySettings(modes[(w,h)], 0) == 0:
+                time.sleep(1)
+                u.MoveWindow(owner, 0, 0, w, h-48, True)
+                inspect(f"screen{w}", owner, hud)
+        w,h = (u.GetSystemMetrics(i) for i in (0,1))
+        u.MoveWindow(owner, 0, 0, w, h-48, True)
+        inspect("wide", owner, hud)
+    finally:
+        win32api.ChangeDisplaySettings(original, 0)
+        time.sleep(1)
+        u.MoveWindow(owner, 0, 0, 1024, 720, True)
+
+
+def close(app):
+    app.terminate()
+    app.wait(10)
+    time.sleep(1)
+
+
+def test():
+    from PIL import ImageChops
+    assert os.environ.get("GITHUB_ACTIONS") == "true" and (width, height) == (1024, 768)
+    assert not PLUGIN.exists()
+    assert not any((DATA / n).exists() for n in ("settings.json","plugin-config.json","connections.json"))
+    DATA.mkdir(exist_ok=True)
+    settings = dict(version=1, general=dict(language="en", autoCheckUpdates=False),
+                    onboardingCompleted=True, onboardingDisclaimerAccepted=True)
+    (DATA / "settings.json").write_text(json.dumps(dict(version=1, settings=settings)))
+    config = setup_endpoint()
+    with ZipFile(ZIP) as archive:
+        archive.extractall(PLUGIN)
+    app, owner, hud = launch(config, True)
+    original = inspect("default", owner, hud)
+    u.MoveWindow(owner, 48, 52, 840, 586, True)
+    inspect("compact", owner, hud)
+    resize_desktop(owner, hud)
+    assert inspect("back", owner, hud, False) == original
+    l,t,r,b = original
+    drag(r-25, t+17, -130, 171)
+    moved = inspect("moved", owner, hud)
+    assert abs(moved[0]-l+130)<3 and abs(moved[1]-t-171)<3
+    drag(moved[0]+7, moved[3]-6, -88, 45)
+    custom = inspect("resized", owner, hud)
+    assert custom[2]-custom[0] >= r-l+80 and custom[1:3] == moved[1:3]
+    a = ImageGrab.grab(include_layered_windows=True).crop(custom)
+    count = len(samples)
+    time.sleep(7)
+    assert len(samples) >= count+2 and rect(hud) == custom
+    diff = ImageChops.difference(a, ImageGrab.grab(include_layered_windows=True).crop(custom))
+    assert diff.crop((66,45,182,148)).getbbox() and diff.crop((210,45,350,148)).getbbox()
+    (OUT / "polls.json").write_text(json.dumps(samples, indent=2))
+    close(app)
+    app, owner, hud = launch(config)
+    assert inspect("restored", owner, hud) == custom
+    close(app)
+    # Same profile name and account, new endpoint. Nothing else changes.
+    config["connections"][0]["port"] += 1
+    app, owner, hud = launch(config)
+    assert inspect("other", owner, hud) == original
+    close(app)
+    log("PASS: bounds, movement, resizing, changing readings, restart and isolated port")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--frame":
+        name = sys.argv[2]
+        path = OUT / (name + ".webp")
+        if path.exists():
+            data = base64.b64encode(path.read_bytes()).decode()
+            for i in range(0, len(data), 3984):
+                print(f"::notice title=Screen-{name}-{i}::{data[i:i+3984]}")
+    else:
+        try:
+            test()
+        except Exception:
+            log(traceback.format_exc()[-1300:].replace("\n", " / "))
+            save_window("error", u.GetForegroundWindow())
+            raise
+        finally:
+            (OUT / "layout.json").write_text(json.dumps(results, indent=2))

@@ -1,0 +1,82 @@
+name: Windows layout on installed OxideTerm 2.6.0
+on:
+  push:
+    branches: [test/windows-layout]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry
+            overlay/target
+          key: layout-260-v1-${{ hashFiles('overlay/Cargo.lock') }}
+      - name: Build and package SSH Glass
+        working-directory: overlay
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable build --release --locked
+          if ($LASTEXITCODE) { throw "Windows build failed" }
+          python package.py target/release/oxide-hud.exe
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            overlay/target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: Install official OxideTerm for Windows x64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Save-VerifiedFile($Url, $Name, $Digest) {
+            Invoke-WebRequest -Uri $Url -OutFile $Name
+            if ((Get-FileHash -Algorithm SHA256 $Name).Hash -ne $Digest) { throw "Mismatched digest for $Name" }
+          }
+          Save-VerifiedFile 'https://github.com/AnalyseDeCircuit/oxideterm/releases/download/v2.6.0/OxideTerm_2.6.0_windows_x64-setup.exe' setup.exe '7b5c1b3784c4a8fe7461450e403c66b135b955da463fa148e003d3e27852a443'
+          $p = Start-Process -FilePath .\setup.exe -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode) { throw "NSIS exited with $($p.ExitCode)" }
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\OxideTerm\oxideterm-native.exe'
+          $hash = (Get-FileHash $exe).Hash
+          Write-Host "::notice title=Installer::Official 2.6.0 x64 installed. EXE SHA256 $hash"
+          python -m pip install --quiet pillow asyncssh psutil pywin32
+      - name: Verify layout, resizing, SSH polling and persistence
+        run: python -u overlay/tools/verify_layout.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-layout
+          path: evidence/
+          retention-days: 14
+      - name: Collect default window
+        if: always()
+        run: python overlay/tools/verify_layout.py --frame default
+      - name: Collect wide window
+        if: always()
+        run: python overlay/tools/verify_layout.py --frame wide
+      - name: Collect resized window
+        if: always()
+        run: python overlay/tools/verify_layout.py --frame resized
+      - name: Collect restored window
+        if: always()
+        run: python overlay/tools/verify_layout.py --frame restored
+      - name: Collect other window
+        if: always()
+        run: python overlay/tools/verify_layout.py --frame other
+      - name: Collect failure
+        if: failure()
+        run: python overlay/tools/verify_layout.py --frame error

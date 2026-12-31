@@ -41,8 +41,7 @@ unsafe fn target<'a>(
         return Some(row);
     }
     for (&owner, hud) in huds {
-        let x = point.x - hud.pos.0;
-        let y = point.y - hud.pos.1;
+        let (x, y) = hud.frame.local(point.x, point.y);
         let stamp = hud.stamp.as_ref()?;
         let disk = meter::hit(x, y - meter::CENTER as i32);
         // Users is the final optional row, regardless of which others are enabled.
@@ -76,7 +75,7 @@ unsafe fn target<'a>(
                 Data::Disk(stamp.disk?.capacity?),
             )
         };
-        let (pos, height) = menu.span(owner, hud.pos, stamp.height());
+        let (pos, height) = menu.span(owner, hud.popup_pos(), hud.frame.height);
         return Some(Target {
             parent: hud.h,
             key: &stamp.key,

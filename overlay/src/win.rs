@@ -12,6 +12,7 @@ mod pace;
 #[path = "win_tip.rs"]
 mod tip;
 use layer::Layer;
+use placement::{Frame, Preference, WIDTH};
 use std::{
     mem::{size_of, zeroed},
     ptr::{null, null_mut},
@@ -29,8 +30,8 @@ use windows_sys::{
     },
     core::w,
 };
-pub fn start(shared: Shared) {
-    std::thread::spawn(move || unsafe { run_ui(shared) });
+pub fn start(shared: Shared, wake: mpsc::SyncSender<Input>) {
+    std::thread::spawn(move || unsafe { run_ui(shared, wake) });
 }
 unsafe fn parent() -> u32 {
     let h = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -93,6 +94,7 @@ unsafe extern "system" fn handler(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
     }
 }
 struct Stamp {
+    server: Arc<str>,
     details: details::Details,
     top: processes::Options,
     preview: Option<settings::Preview>,
@@ -108,10 +110,13 @@ struct Stamp {
 struct Hud {
     arrow: HWND,
     grip: HWND,
+    resize: HWND,
+    scaled: Option<layer::Scaled>,
+    preference: Preference,
     h: HWND,
     stamp: Option<Rc<Stamp>>,
     confirmed_at: Instant,
-    pos: (i32, i32),
+    frame: Frame,
 }
 impl Drop for Hud {
     fn drop(&mut self) {
@@ -122,7 +127,7 @@ impl Drop for Hud {
 }
 const CLASS: *const u16 = w!("OxideGlassV1");
 const PASSIVE: u32 = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
-const WIDTH: i32 = 282;
+
 const BASE_HEIGHT: i32 = 150;
 const DETAIL_STEP: i32 = 20;
 impl Stamp {
@@ -161,6 +166,7 @@ impl Stamp {
                     node: String::new(),
                     connection: String::new(),
                 },
+                server: Arc::default(),
                 title: "Preview".into(),
                 alpha: (preview.opacity.clamp(10, 100) * 255 / 100) as u8,
                 mount: preview.mount.clone(),
@@ -176,16 +182,23 @@ impl Stamp {
     }
 }
 impl Hud {
-    unsafe fn create(module: HINSTANCE, owner: HWND, pos: (i32, i32), height: i32) -> Option<Self> {
+    fn popup_pos(&self) -> (i32, i32) {
+        (
+            self.frame.pos.0 + (self.frame.width - WIDTH).min(0),
+            self.frame.pos.1,
+        )
+    }
+
+    unsafe fn create(module: HINSTANCE, owner: HWND, frame: Frame) -> Option<Self> {
         let h = CreateWindowExW(
             PASSIVE,
             CLASS,
             w!("SSH Glass"),
             WS_POPUP,
-            pos.0,
-            pos.1,
-            WIDTH,
-            height,
+            frame.pos.0,
+            frame.pos.1,
+            frame.width,
+            frame.height,
             owner,
             null_mut(),
             module,
@@ -196,31 +209,53 @@ impl Hud {
         }
         Some(Self {
             h,
-            grip: grip::create(module, h),
+            grip: grip::create(module, h, false),
+            resize: grip::create(module, h, true),
+            scaled: None,
+            preference: Preference::default(),
             arrow: null_mut(),
             stamp: None,
             confirmed_at: Instant::now(),
-            pos,
+            frame,
         })
     }
 
     unsafe fn update(
         &mut self,
         module: HINSTANCE,
-        pos: (i32, i32),
+        frame: Frame,
         panel: &Panel,
         restore: bool,
     ) -> bool {
         let first = self.stamp.is_none();
         let stamp = &panel.stamp;
-        let full = restore
+        let resized = frame.width != self.frame.width || frame.height != self.frame.height;
+        let full = resized
+            || restore
             || self
                 .stamp
                 .as_ref()
                 .is_none_or(|old| !Rc::ptr_eq(old, stamp));
-        let moved = self.pos != pos;
+        let pos = frame.pos;
+        let moved = self.frame.pos != pos;
         if full || panel.changed {
-            if !panel.layer.present(self.h, pos, !full && !moved) {
+            let partial = !full && !moved;
+            let presented = if frame.width == WIDTH {
+                self.scaled = None;
+                panel.layer.present(self.h, pos, partial)
+            } else {
+                if self
+                    .scaled
+                    .as_ref()
+                    .is_none_or(|s| !s.matches(frame, stamp.height()))
+                {
+                    self.scaled = layer::Scaled::new(frame, stamp.height());
+                }
+                self.scaled
+                    .as_mut()
+                    .is_some_and(|s| s.present(&panel.layer, self.h, frame, partial))
+            };
+            if !presented {
                 return false;
             }
             if first || (restore && IsWindowVisible(self.h) == 0) {
@@ -243,9 +278,10 @@ impl Hud {
             self.stamp = Some(Rc::clone(stamp));
         }
         let has_arrow = !self.arrow.is_null();
-        if first || moved || restore || stamp.multiple != has_arrow {
-            self.pos = pos;
-            grip::move_to(self.grip, pos);
+        if first || moved || resized || restore || stamp.multiple != has_arrow {
+            self.frame = frame;
+            grip::place(self.grip, frame, WIDTH - 41, 6, 31, 22);
+            grip::place(self.resize, frame, 0, stamp.height() - 12, 16, 12);
             disk_menu::place(self, module, stamp.multiple);
         }
         true
@@ -415,6 +451,11 @@ fn snapshot(
             time,
             key: key.clone(),
             title: title.to_owned(),
+            server: state
+                .lookups
+                .get(key)
+                .map(|a| a.server.clone())
+                .unwrap_or_default(),
             alpha: state.alpha,
             mount: mount.into(),
             disk,
@@ -426,7 +467,7 @@ fn snapshot(
     ))
 }
 
-unsafe fn run_ui(shared: Shared) {
+unsafe fn run_ui(shared: Shared, sender: mpsc::SyncSender<Input>) {
     SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     let pid = parent();
     if pid == 0 {
@@ -444,8 +485,7 @@ unsafe fn run_ui(shared: Shared) {
     }
     let mut menu = disk_menu::Menu::default();
     let mut hover = tip::Hover::default();
-    let mut offsets = HashMap::new();
-    let mut preview_offsets = HashMap::new();
+
     let mut huds = HashMap::<HWND, Hud>::new();
     let mut panels = Panels::new();
     let timer = pace::Timer::new();
@@ -484,8 +524,6 @@ unsafe fn run_ui(shared: Shared) {
             // independent grips even when their rendered panel is shared.
             let shown = all.list.iter().map(|(_, title, _)| title.clone()).collect();
             shared.lock().unwrap().titles.set_windows(shown);
-            offsets.retain(|h, _| IsWindow(*h) != 0);
-            preview_offsets.retain(|h, _| IsWindow(*h) != 0);
         }
         keep.clear();
         animating = false;
@@ -496,32 +534,31 @@ unsafe fn run_ui(shared: Shared) {
             else {
                 continue;
             };
-            let height = stamp.height();
-            if p.bottom - p.top < height + 8 {
-                continue;
-            }
             let is_preview = stamp.preview.is_some();
-            let pos = match old_hud {
+            let (bounds, pref) = match old_hud {
                 Some(hud)
                     if !scan
                         && !grip::active()
                         && hud.stamp.as_ref().is_some_and(|s| {
-                            s.height() == height && s.preview.is_some() == is_preview
+                            s.height() == stamp.height()
+                                && s.server == stamp.server
+                                && s.preview.is_some() == is_preview
                         }) =>
                 {
-                    hud.pos
+                    (hud.frame, hud.preference)
                 }
-                previous => grip::position(
-                    *owner,
-                    previous.map_or(null_mut(), |h| h.grip),
-                    p,
-                    height,
-                    if is_preview {
-                        &mut preview_offsets
-                    } else {
-                        &mut offsets
-                    },
-                ),
+                _ => {
+                    let area = placement::Area::new(
+                        (p.left, p.top, p.right, p.bottom),
+                        GetDpiForWindow(*owner),
+                        stamp.height(),
+                    );
+                    let Some(result) = grip::position(&area, old_hud, &stamp, &shared, &sender)
+                    else {
+                        continue;
+                    };
+                    result
+                }
             };
             let Some(panel) = Panel::prepare(&mut panels, stamp, samples, now, frame) else {
                 continue;
@@ -529,7 +566,7 @@ unsafe fn run_ui(shared: Shared) {
             let hud = match huds.entry(*owner) {
                 std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                 std::collections::hash_map::Entry::Vacant(e) => {
-                    let Some(h) = Hud::create(module, *owner, pos, height) else {
+                    let Some(h) = Hud::create(module, *owner, bounds) else {
                         continue;
                     };
                     e.insert(h)
@@ -545,7 +582,8 @@ unsafe fn run_ui(shared: Shared) {
             let restore = scan
                 && (IsWindowVisible(hud.h) == 0
                     || (foreground != previous && foreground == *owner));
-            if !hud.update(module, pos, panel, restore) {
+            hud.preference = pref;
+            if !hud.update(module, bounds, panel, restore) {
                 continue;
             }
             animating |= !is_preview;
@@ -709,6 +747,22 @@ unsafe fn labels(dc: HDC, last: &Sample, stamp: &Stamp) {
                     top: y,
                     right: x + 3,
                     bottom: y + 3,
+                },
+                grip,
+            );
+        }
+    }
+    // Diagonal marks leave the disk percentage clear on the opposite edge.
+    for length in [5, 9] {
+        for x in 0..length {
+            let y = stamp.height() - 5 - length + x;
+            FillRect(
+                dc,
+                &RECT {
+                    left: 4 + x,
+                    top: y,
+                    right: 5 + x,
+                    bottom: y + 1,
                 },
                 grip,
             );

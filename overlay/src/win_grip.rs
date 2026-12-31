@@ -1,19 +1,16 @@
-// A small owned popup handles dragging. The layered chart stays click-through.
+// Only the two handles intercept input. Chart pixels remain click-through.
 use super::*;
 use std::cell::Cell;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
-const CLASS: *const u16 = w!("OxideGlassGrip");
-const DX: i32 = WIDTH - 41;
-const DY: i32 = 6;
-const W: i32 = 31;
-const H: i32 = 22;
+const MOVE: *const u16 = w!("OxideGlassGrip");
+const RESIZE: *const u16 = w!("OxideGlassResize");
 
 #[derive(Clone, Copy)]
 struct Drag {
-    grip: HWND,
-    x: i32,
-    y: i32,
+    handle: HWND,
+    start: (i32, i32),
+    initial: Option<(Frame, Preference)>,
 }
 
 thread_local! {
@@ -28,16 +25,34 @@ pub fn dragging() -> bool {
     DRAG.get().is_some()
 }
 
+unsafe fn cancel(h: HWND) {
+    if DRAG.get().is_some_and(|d| d.handle == h) {
+        DRAG.set(None);
+        if GetCapture() == h {
+            ReleaseCapture();
+        }
+    }
+    if RESET.get() == h {
+        RESET.set(null_mut());
+    }
+}
+
 unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match msg {
         WM_MOUSEACTIVATE => MA_NOACTIVATE as _,
         WM_LBUTTONDOWN => {
-            SetCapture(h);
-            DRAG.set(Some(Drag {
-                grip: h,
-                x: DX + l as i16 as i32,
-                y: DY + (l >> 16) as i16 as i32,
-            }));
+            let mut point = POINT {
+                x: l as i16 as i32,
+                y: (l >> 16) as i16 as i32,
+            };
+            if ClientToScreen(h, &mut point) != 0 {
+                SetCapture(h);
+                DRAG.set(Some(Drag {
+                    handle: h,
+                    start: (point.x, point.y),
+                    initial: None,
+                }));
+            }
             0
         }
         WM_RBUTTONUP => {
@@ -45,15 +60,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             0
         }
         WM_CANCELMODE | WM_DESTROY => {
-            if DRAG.get().is_some_and(|d| d.grip == h) {
-                DRAG.set(None);
-                if GetCapture() == h {
-                    ReleaseCapture();
-                }
-            }
-            if RESET.get() == h {
-                RESET.set(null_mut());
-            }
+            cancel(h);
             0
         }
         WM_PAINT => {
@@ -63,29 +70,37 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
         _ => DefWindowProcW(h, msg, w, l),
     }
 }
+
 pub unsafe fn register(module: HINSTANCE) -> bool {
-    RegisterClassW(&WNDCLASSW {
-        lpszClassName: CLASS,
-        hInstance: module,
-        lpfnWndProc: Some(proc),
-        hCursor: LoadCursorW(null_mut(), IDC_SIZEALL),
-        ..zeroed()
-    }) != 0
+    for (class, cursor) in [(MOVE, IDC_SIZEALL), (RESIZE, IDC_SIZENESW)] {
+        if RegisterClassW(&WNDCLASSW {
+            lpszClassName: class,
+            hInstance: module,
+            lpfnWndProc: Some(proc),
+            hCursor: LoadCursorW(null_mut(), cursor),
+            ..zeroed()
+        }) == 0
+        {
+            return false;
+        }
+    }
+    true
 }
 
-pub unsafe fn create(module: HINSTANCE, hud: HWND) -> HWND {
-    if hud.is_null() {
-        return null_mut();
-    }
+pub unsafe fn create(module: HINSTANCE, hud: HWND, resize: bool) -> HWND {
     let h = CreateWindowExW(
         WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_LAYERED,
-        CLASS,
-        w!("Move SSH Glass"),
+        if resize { RESIZE } else { MOVE },
+        if resize {
+            w!("Resize SSH Glass")
+        } else {
+            w!("Move SSH Glass")
+        },
         WS_POPUP,
         0,
         0,
-        W,
-        H,
+        1,
+        1,
         hud,
         null_mut(),
         module,
@@ -97,57 +112,84 @@ pub unsafe fn create(module: HINSTANCE, hud: HWND) -> HWND {
     h
 }
 
-pub unsafe fn move_to(h: HWND, pos: (i32, i32)) {
+pub unsafe fn place(h: HWND, f: Frame, x: i32, y: i32, w: i32, hgt: i32) {
     if !h.is_null() {
         SetWindowPos(
             h,
             null_mut(),
-            pos.0 + DX,
-            pos.1 + DY,
-            0,
-            0,
-            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            f.pos.0 + f.scale(x),
+            f.pos.1 + f.scale(y),
+            f.scale(w),
+            f.scale(hgt),
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
     }
 }
 
-// Store the distance from the owner's top-right corner for this window's lifetime.
 pub unsafe fn position(
-    owner: HWND,
-    grip: HWND,
-    rect: &RECT,
-    height: i32,
-    offsets: &mut HashMap<HWND, (i32, i32)>,
-) -> (i32, i32) {
-    let right = rect.right - WIDTH;
-    let top = rect.top;
-    let min_y =
-        (48 * GetDpiForWindow(owner).max(96) as i32 / 96).min(rect.bottom - top - height - 4);
-    let max_x = right - rect.left - 4;
-    let max_y = rect.bottom - top - height - 4;
-    if !grip.is_null() && RESET.get() == grip {
+    area: &placement::Area,
+    hud: Option<&Hud>,
+    stamp: &Stamp,
+    shared: &Shared,
+    wake: &mpsc::SyncSender<Input>,
+) -> Option<(Frame, Preference)> {
+    let current = hud.filter(|h| {
+        h.stamp.as_ref().is_some_and(|s| {
+            s.server == stamp.server && s.preview.is_some() == stamp.preview.is_some()
+        })
+    });
+    let Some(hud) = current else {
+        if let Some(old) = hud {
+            cancel(old.grip);
+            cancel(old.resize);
+        }
+        let pref = shared
+            .lock()
+            .unwrap()
+            .placements
+            .as_ref()
+            .map(|book| book.get(&stamp.server))
+            .unwrap_or_default();
+        return Some((area.fit(pref)?, pref));
+    };
+    let mut pref = hud.preference;
+    let mut commit = false;
+    let owns = |h: HWND| !h.is_null() && (h == hud.grip || h == hud.resize);
+    if owns(RESET.get()) {
         RESET.set(null_mut());
-        offsets.remove(&owner);
-    }
-    if let Some(d) = DRAG.get().filter(|d| d.grip == grip) {
+        pref = Preference::default();
+        commit = true;
+    } else if let Some(mut drag) = DRAG.get().filter(|d| owns(d.handle)) {
         let mut cursor = zeroed();
         if GetCursorPos(&mut cursor) != 0 {
-            offsets.insert(
-                owner,
-                (
-                    (right - cursor.x + d.x).clamp(4, max_x),
-                    (cursor.y - top - d.y).clamp(min_y, max_y),
-                ),
+            let (start, initial) = *drag.initial.get_or_insert((hud.frame, pref));
+            pref = area.drag(
+                initial,
+                start,
+                cursor.x - drag.start.0,
+                cursor.y - drag.start.1,
+                drag.handle == hud.resize,
             );
+            DRAG.set(Some(drag));
         }
-        // A non-activating popup can lose mouse-up delivery outside its bounds.
+        // The non-activating popup can lose WM_LBUTTONUP outside its bounds.
         if GetAsyncKeyState(VK_LBUTTON as i32) >= 0 {
-            DRAG.set(None);
-            if GetCapture() == grip {
-                ReleaseCapture();
-            }
+            cancel(drag.handle);
+            commit = true;
         }
     }
-    let (x, y) = offsets.get(&owner).copied().unwrap_or((16, min_y));
-    (right - x.clamp(4, max_x), top + y.clamp(min_y, max_y))
+    if commit
+        && stamp.preview.is_none()
+        && shared
+            .lock()
+            .unwrap()
+            .placements
+            .as_mut()
+            .is_some_and(|book| book.remember(&stamp.server, pref))
+    {
+        // Only wake the protocol thread after release. Its normal sync also
+        // flushes queued edits if another host message filled the channel.
+        let _ = wake.try_send(Input::PlacementChanged);
+    }
+    Some((area.fit(pref)?, pref))
 }

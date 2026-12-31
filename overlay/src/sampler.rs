@@ -21,6 +21,7 @@ enum Update {
 
 #[cfg(windows)]
 pub struct Access {
+    pub server: Arc<str>,
     pub options: processes::Options,
     sender: std::sync::Weak<UnboundedSender<Update>>,
 }
@@ -282,10 +283,6 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
         let mut state = shared.lock().unwrap();
         state.lookups.retain(|key, _| workers.contains_key(key));
         for (key, worker) in workers.iter() {
-            if worker.sampling.top == processes::Options::default() {
-                state.lookups.remove(key);
-                continue;
-            }
             if state
                 .lookups
                 .get(key)
@@ -294,6 +291,7 @@ pub fn sync(shared: &Shared, pool: &mut Workers, tree: &Value, cfg: &Value) {
                 state.lookups.insert(
                     key.clone(),
                     Access {
+                        server: placement::server(&worker.config).into(),
                         options: worker.sampling.top,
                         sender: Arc::downgrade(&worker.changes),
                     },

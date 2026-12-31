@@ -74,15 +74,7 @@ pub unsafe fn place(hud: &mut Hud, module: HINSTANCE, multiple: bool) {
         }
         SetLayeredWindowAttributes(hud.arrow, 0, 1, LWA_ALPHA);
     }
-    SetWindowPos(
-        hud.arrow,
-        null_mut(),
-        hud.pos.0 + 7,
-        hud.pos.1 + 121,
-        0,
-        0,
-        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
-    );
+    grip::place(hud.arrow, hud.frame, 7, 121, SIZE, 17);
 }
 
 // A modeless tool window uses the HUD's normal pump, including when the
@@ -308,11 +300,11 @@ impl Popup {
             alpha: stamp.alpha,
             theme: stamp.theme,
             pos: (0, 0),
-            hud_pos: hud.pos,
-            hud_height: stamp.height(),
+            hud_pos: hud.popup_pos(),
+            hud_height: hud.frame.height,
             dirty: true,
         };
-        p.pos = anchor(hud.h, hud.pos, stamp.height(), p.height());
+        p.pos = anchor(hud.h, hud.popup_pos(), hud.frame.height, p.height());
         if !p.paint() {
             return None;
         }
@@ -352,10 +344,10 @@ impl Popup {
             }
             self.sample = stamp.time;
         }
-        if hud.pos != self.hud_pos || stamp.height() != self.hud_height {
-            self.hud_pos = hud.pos;
-            self.hud_height = stamp.height();
-            self.pos = anchor(hud.h, hud.pos, self.hud_height, self.height());
+        if hud.popup_pos() != self.hud_pos || hud.frame.height != self.hud_height {
+            self.hud_pos = hud.popup_pos();
+            self.hud_height = hud.frame.height;
+            self.pos = anchor(hud.h, hud.popup_pos(), self.hud_height, self.height());
             self.dirty = true;
         }
         if self.selected != stamp.mount || self.alpha != stamp.alpha || self.theme != stamp.theme {

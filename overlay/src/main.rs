@@ -16,6 +16,8 @@ use disk::Disk;
 mod identity;
 #[cfg(any(windows, test))]
 mod meter;
+#[cfg(any(windows, test))]
+mod placement;
 mod poll;
 mod processes;
 use poll::PollInterval;
@@ -230,6 +232,8 @@ type Shared = Arc<Mutex<State>>;
 struct State {
     #[cfg(windows)]
     preview: Option<settings::Preview>,
+    #[cfg(any(windows, test))]
+    placements: Option<placement::Book>,
     titles: titles::Titles,
     targets: HashMap<String, Key>,
     stats: HashMap<Key, Series>,
@@ -281,14 +285,21 @@ fn emit(id: Option<&str>, payload: Value) -> io::Result<()> {
 // Before 2.2.5 a process plugin can only make host calls while answering a
 // host request. Negotiate before acknowledging activation so these hosts see
 // the subscriptions and initial snapshot request, even with settings closed.
+enum Input {
+    Message(Value),
+    Closed,
+    #[cfg(windows)]
+    PlacementChanged,
+}
+
 fn start_session_feed(
     ui: &mut settings::Settings,
-    rx: &mpsc::Receiver<Value>,
+    rx: &mpsc::Receiver<Input>,
     deferred: &mut Option<Value>,
 ) -> io::Result<Option<Value>> {
     let id = "glass-host-version";
     settings::request(id, "app", "getVersion", json!({}))?;
-    if let Ok(reply) = rx.recv_timeout(Duration::from_millis(750)) {
+    if let Ok(Input::Message(reply)) = rx.recv_timeout(Duration::from_millis(750)) {
         if reply["protocolVersion"] == 1
             && reply["requestId"] == id
             && reply["payload"]["requestId"] == id
@@ -318,12 +329,14 @@ fn update_monitors(
     sampler::sync(shared, workers, tree, &ui.saved);
     ui.observe(shared, workers);
     ui.refresh(tree)?;
-    ui.sync_disks(shared)
+    ui.sync_controls(shared)
 }
 
 fn run() -> io::Result<()> {
     let shared = Shared::default();
     let (tx, rx) = mpsc::sync_channel(4);
+    #[cfg(windows)]
+    let wake = tx.clone();
     std::thread::spawn(move || {
         let mut input = io::stdin().lock();
         loop {
@@ -341,10 +354,11 @@ fn run() -> io::Result<()> {
             let Ok(v) = serde_json::from_slice::<Value>(&b) else {
                 break;
             };
-            if tx.send(v).is_err() {
+            if tx.send(Input::Message(v)).is_err() {
                 break;
             }
         }
+        let _ = tx.send(Input::Closed);
     });
     let mut active = false;
     let mut ui = settings::Settings::default();
@@ -363,7 +377,7 @@ fn run() -> io::Result<()> {
                 // Do not queue repeated host requests on an idle legacy pipe.
                 sampler::sync(&shared, &mut workers, tree, &ui.saved);
                 ui.observe(&shared, &workers);
-                ui.sync_disks(&shared)?;
+                ui.sync_controls(&shared)?;
             } else {
                 seq += 1;
                 tree_id = format!("tree-{seq}");
@@ -376,8 +390,17 @@ fn run() -> io::Result<()> {
         } else {
             Duration::from_secs(60)
         };
-        let v = match deferred.take().map_or_else(|| rx.recv_timeout(timeout), Ok) {
-            Ok(v) => v,
+        let v = match deferred
+            .take()
+            .map_or_else(|| rx.recv_timeout(timeout), |v| Ok(Input::Message(v)))
+        {
+            Ok(Input::Message(v)) => v,
+            Ok(Input::Closed) => return Ok(()),
+            #[cfg(windows)]
+            Ok(Input::PlacementChanged) => {
+                ui.sync_controls(&shared)?;
+                continue;
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(_) => return Ok(()),
         };
@@ -441,7 +464,7 @@ fn run() -> io::Result<()> {
                 }
                 theme_id = settings::request_theme(theme_seq)?;
                 #[cfg(windows)]
-                win::start(shared.clone());
+                win::start(shared.clone(), wake.clone());
                 next = Instant::now() + Duration::from_millis(500);
                 emit(None, json!({"type":"runtimeReady"}))?;
                 json!({"activated":true})
