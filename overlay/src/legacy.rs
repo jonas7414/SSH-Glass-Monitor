@@ -10,6 +10,9 @@ pub const CHECK: &str = "plugin.io.github.ssh-glass-monitor:recheck";
 pub struct Feed {
     pub tree: Value,
     seq: u64,
+    last_settle: Option<Instant>,
+    tabs: u64,
+    trace: Option<(std::fs::File, Instant)>,
     pending: Option<String>,
     waiting_since: Option<Instant>,
     // A title disappearing without a layout/tree update can also mean that
@@ -19,6 +22,62 @@ pub struct Feed {
 }
 
 impl Feed {
+    // Opt-in CI timing only. Use a fresh per-process file, cap the trace
+    // and never record payloads, window titles, identifiers or addresses.
+    fn trace(&mut self, kind: char) {
+        if self.seq == 0
+            && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+            && std::env::var("SSH_GLASS_CI_TIMING").as_deref() == Ok("1")
+        {
+            let file = std::env::temp_dir().join(format!("glass-{}.timing", std::process::id()));
+            self.trace = std::fs::File::create_new(file)
+                .ok()
+                .map(|f| (f, Instant::now()));
+        }
+        if self.seq < 80
+            && let Some((file, origin)) = self.trace.as_mut()
+        {
+            let _ = writeln!(
+                file,
+                "{}{kind}{}",
+                origin.elapsed().as_millis(),
+                resolve(&self.tree).len()
+            );
+        }
+    }
+
+    // Legacy 2.0.13 samples subscriptions every 80 ms. While a terminal is
+    // opening, an immediate callback can capture the same unfinished snapshot
+    // twice, then reset the comparison baseline to active. Allow two host
+    // ticks before it applies our effect. Bound the cost to one per burst.
+    pub fn opening(&mut self, event: &Value, now: Instant) -> bool {
+        let opening = match event["name"].as_str() {
+            Some("ui.layoutChanged") => {
+                let tabs = event["payload"]["tabCount"].as_u64().unwrap_or(self.tabs);
+                let previous = std::mem::replace(&mut self.tabs, tabs);
+                tabs > previous
+            }
+            Some("sessions.treeChanged") => self.tree.as_array().is_some_and(|nodes| {
+                nodes.iter().any(|n| {
+                    matches!(
+                        n["connectionState"].as_str(),
+                        Some("connecting" | "connected")
+                    )
+                })
+            }),
+            _ => false,
+        };
+        if opening
+            && self
+                .last_settle
+                .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(600))
+        {
+            self.last_settle = Some(now);
+            return true;
+        }
+        false
+    }
+
     fn begin(&mut self, now: Instant) -> String {
         self.seq += 1;
         let id = format!("legacy-tree-{}", self.seq);
@@ -44,6 +103,7 @@ impl Feed {
         } else {
             self.replace(&Value::Null);
         }
+        self.trace('R');
         true
     }
 
@@ -100,6 +160,13 @@ impl Feed {
     // takes a new snapshot for CHECK. CHECK never emits another CHECK.
     pub fn refresh(&mut self, event: Option<&Value>) -> io::Result<bool> {
         let name = event.and_then(|ev| ev["name"].as_str());
+        self.trace(match name {
+            None => 'A',
+            Some(CHECK) => 'C',
+            Some("sessions.treeChanged") => 'T',
+            Some("ui.layoutChanged") => 'L',
+            _ => 'E',
+        });
         let changed = name == Some("sessions.treeChanged");
         if let Some(ev) = event.filter(|_| changed) {
             self.replace(&ev["payload"]);
@@ -127,6 +194,23 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_opening_transitions_settle_once_per_burst() {
+        let mut feed = Feed::default();
+        let now = Instant::now();
+        let layout = |n| json!({"name":"ui.layoutChanged","payload":{"tabCount":n}});
+        assert!(feed.opening(&layout(2), now));
+        assert!(!feed.opening(&layout(3), now));
+        let later = now + TREE_INTERVAL;
+        assert!(!feed.opening(&layout(3), later));
+        assert!(!feed.opening(&layout(2), later));
+        let tree = json!({"name":"sessions.treeChanged"});
+        assert!(!feed.opening(&tree, later));
+        feed.replace(&json!([{"connectionState":"connected"}]));
+        assert!(feed.opening(&tree, later));
+        assert!(!feed.opening(&json!({"name":CHECK}), later + TREE_INTERVAL));
+    }
+
     #[test]
     fn old_results_never_revive_a_closed_or_newer_session() {
         let now = Instant::now();

@@ -564,6 +564,13 @@ fn run() -> io::Result<()> {
                     #[cfg(windows)]
                     ui.sync_preview(&shared);
                 }
+                if let Some(feed) = legacy.as_mut()
+                    && feed.opening(&k["event"], Instant::now())
+                {
+                    // Host input/output is serialized on legacy versions. Only
+                    // settle once the sampler has processed any disconnects.
+                    std::thread::sleep(Duration::from_millis(200));
+                }
                 json!({"received":k["event"]["name"]})
             }
             "kill" | "deactivate" => json!({"stopped":true}),

@@ -288,7 +288,7 @@ def start_app():
     import win32gui
     import win32process
 
-    app = subprocess.Popen([EXE])
+    app = subprocess.Popen([EXE], env=dict(os.environ, SSH_GLASS_CI_TIMING="1"))
 
     def find_window(handle, owned):
         if (win32gui.IsWindowVisible(handle)
@@ -744,7 +744,8 @@ def disconnect(app, owner, hud):
         save_window("confirm-close", owner)
         start = time.monotonic()
         type_key(13)
-    for _ in range(120):
+    # Link-down detection belongs to the host and may require a keepalive cycle.
+    for _ in range(250 if LINK_LOSS else 120):
         if terminal not in terminals and not streams and not u.IsWindowVisible(hud) and (LINK_LOSS or title(owner) != "Loopback"):
             break
         time.sleep(.1)
@@ -1014,5 +1015,12 @@ if __name__ == "__main__":
             save_window("error", active)
         raise
     finally:
+        if LEGACY:
+            import tempfile
+
+            for trace in Path(tempfile.gettempdir()).glob("glass-*.timing"):
+                events = trace.read_text().splitlines()
+                log("Legacy timing in ms (A activate, L layout, T tree, C recheck, R reply, "
+                    "E other, suffix active count) " + " ".join(events[:80]))
         (OUT / "layout.json").write_text(json.dumps(results, indent=2))
         summarize(results)
