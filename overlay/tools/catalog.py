@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 summaries = {
+    "events.emit": "On older hosts, requests one fresh session snapshot with a plugin event containing no session data.",
     "sessions.read": "Matches active SSH sessions to terminal windows for automatic monitoring.",
     "ui.write": "Adds the SSH Glass sidebar and settings tab. A native process draws the floating card.",
     "plugin.settings.write": "Saves host preferences and layout. A local revision marker detects stale SSH approvals after restart.",

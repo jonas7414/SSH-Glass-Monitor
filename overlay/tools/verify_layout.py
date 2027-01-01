@@ -72,6 +72,7 @@ streams = set()
 sampler_starts = []
 samples = []
 shells = []
+terminals = set()
 reports = []
 DETAILS = "--details" in sys.argv
 # A hosted Windows runner has no Linux utmp database. Use reserved addresses
@@ -158,24 +159,28 @@ def setup_endpoint():
         if not process.command:
             received = []
             shells.append(received)
-            process.stdout.write(
-                "Windows CI  |  SSH connection established\r\n"
-                "Monitoring live host counters over loopback SSH\r\n\r\n"
-                "monitor@loopback $ "
-            )
-            while True:
-                try:
-                    data = await process.stdin.read(4096)
-                    if not data:
-                        break
-                    # Only count individual test keystrokes. A shell also receives
-                    # automated probe commands with random marker strings.
-                    if len(data) == 1 and "a" <= data <= "z":
-                        received.append(data)
-                        process.stdout.write(data)
-                except asyncssh.TerminalSizeChanged:
-                    # A new PTY size is normal during a desktop or window change.
-                    continue
+            terminals.add(process)
+            try:
+                process.stdout.write(
+                    "Windows CI  |  SSH connection established\r\n"
+                    "Monitoring live host counters over loopback SSH\r\n\r\n"
+                    "monitor@loopback $ "
+                )
+                while True:
+                    try:
+                        data = await process.stdin.read(4096)
+                        if not data:
+                            break
+                        # Only count individual test keystrokes. A shell also receives
+                        # automated probe commands with random marker strings.
+                        if len(data) == 1 and "a" <= data <= "z":
+                            received.append(data)
+                            process.stdout.write(data)
+                    except asyncssh.TerminalSizeChanged:
+                        # A new PTY size is normal during a desktop or window change.
+                        continue
+            finally:
+                terminals.discard(process)
             return
         # Reject unrelated commands. The Windows runner provides the same
         # counter format as Linux /proc and df, measured at every real poll.
@@ -314,6 +319,7 @@ def launch(config, first=False, blocked=False):
         click(478 if LEGACY else 442, 46)
         time.sleep(1)
     samples.clear()
+    start = time.monotonic()
     if LEGACY:
         click(31, 124)
         time.sleep(1)
@@ -332,18 +338,16 @@ def launch(config, first=False, blocked=False):
         assert not u.FindWindowW("OxideGlassV1", "SSH Glass")
         save_window("proxy-blocked", hwnd)
         return app, hwnd, None
-    for attempt in range(60):
-        if LEGACY and attempt == 22 and not samples:
-            # A tab change refreshes event-driven session snapshots on 2.0.13.
-            assert title(hwnd) == "Loopback"
-            click(367, 46)
-            click(562, 46)
+    # Do not switch tabs or manually refresh to rescue a failed first sample.
+    for _ in range(60):
         h = u.FindWindowW("OxideGlassV1", "SSH Glass")
         if len(samples) >= 3 and h and u.IsWindowVisible(h):
             break
         time.sleep(0.4)
     else:
-        raise RuntimeError(f"No HUD, SSH polls {len(samples)}, foreground {title(hwnd)}")
+        raise RuntimeError(f"No HUD, SSH polls {len(samples)}, foreground {title(hwnd)}, "
+                           f"terminals={len(terminals)}, starts={len(sampler_starts)}, "
+                           f"streams={len(streams)}, children={len(plugin_processes(app))}")
     import psutil
 
     pid = wt.DWORD()
@@ -352,6 +356,9 @@ def launch(config, first=False, blocked=False):
     assert Path(child.exe()).samefile(PLUGIN / "bin/oxide-hud.exe")
     assert child.ppid() == app.pid and title(hwnd) == "Loopback"
     assert samples[-1][1] == config["connections"][0]["port"]
+    assert samples[0][0] >= start and terminals
+    log(f"{HOST} first sample in {samples[0][0]-start:.3f}s from connect action, "
+        f"{len(samples)} readings, HUD visible without a tab switch, plugin PID {child.pid}")
     return app, hwnd, h
 
 
@@ -677,6 +684,75 @@ def local_import():
     log(f"Native local ZIP import {result}")
 
 
+def disconnect(app, owner, hud):
+    # A real middle click closes the SSH tab via the stock confirmation dialog.
+    # Do not disable or terminate the plugin, close SSH from the test peer,
+    # switch tabs or send synthetic tree events.
+    assert LEGACY and len(streams) == len(terminals) == len(sampler_starts) == 1
+    (child,) = plugin_processes(app)
+    save_window("connected", owner)
+    u.SetCursorPos(562, 46)
+    time.sleep(.2)
+    u.mouse_event(0x20, 0, 0, 0, 0)
+    time.sleep(.08)
+    u.mouse_event(0x40, 0, 0, 0, 0)
+    time.sleep(.65)
+    save_window("confirm-close", owner)
+    start = time.monotonic()
+    type_key(13)
+    for _ in range(120):
+        if not terminals and not streams and not u.IsWindowVisible(hud) and title(owner) != "Loopback":
+            break
+        time.sleep(.1)
+    elapsed = time.monotonic() - start
+    log(f"Close after {elapsed:.3f}s: title={title(owner)}, terminals={len(terminals)}, "
+        f"streams={len(streams)}, HUD visible={bool(u.IsWindowVisible(hud))}")
+    assert not terminals and title(owner) != "Loopback", "SSH terminal did not close"
+    assert not streams, "monitor connection survived terminal closure"
+    assert not u.IsWindowVisible(hud)
+    count = len(samples)
+    time.sleep(11)
+    assert app.poll() is None and child.is_running() and plugin_processes(app) == [child]
+    assert len(samples) == count and len(sampler_starts) == 1 and not streams and not terminals
+    assert not u.IsWindowVisible(u.FindWindowW("OxideGlassV1", "SSH Glass"))
+    save_window("disconnected", owner)
+    log(f"{HOST} terminal and sampler closed. No samples or reconnects for 11s, PID {child.pid} still live.")
+    close(app)
+
+
+def shutdown_state(app, tracked):
+    def remaining():
+        try:
+            return sorted(p.name for p in PLUGIN.iterdir())[:12]
+        except FileNotFoundError:
+            return []
+        except OSError as error:
+            return [f"winerror={error.winerror}"]
+
+    return dict(directory=PLUGIN.exists(), exe=(PLUGIN / "bin/oxide-hud.exe").exists(),
+                entries=remaining(), streams=len(streams), children=[p.pid for p in plugin_processes(app)],
+                live=[p.pid for p in tracked if p.is_running()],
+                hud=bool(u.FindWindowW("OxideGlassV1", "SSH Glass")))
+
+
+def await_shutdown(app, tracked, stage, removed=False):
+    start = time.monotonic()
+    history = []
+    for _ in range(100):
+        state = shutdown_state(app, tracked)
+        if not history or history[-1]["state"] != state:
+            history.append(dict(seconds=round(time.monotonic()-start, 3), state=state))
+        if not any(state[k] for k in ("streams", "live", "children", "hud")) and state["directory"] != removed:
+            break
+        time.sleep(.1)
+    (OUT / (stage + ".json")).write_text(json.dumps(history, indent=2))
+    log(f"{HOST} {stage} tracked={[p.pid for p in tracked]} after {time.monotonic()-start:.3f}s {state}")
+    assert not state["streams"], f"{stage} left SSH active"
+    assert not state["children"] and not state["live"], f"{stage} left a process running"
+    assert not state["hud"], f"{stage} left a HUD"
+    assert state["directory"] != removed, f"{stage} directory mismatch {state}"
+
+
 def lifecycle(config, app, owner, hud):
     ssh = Path(os.environ["USERPROFILE"]) / ".ssh"
     original = {p: p.read_bytes() for p in [ssh / "id_ed25519", ssh / "known_hosts"]}
@@ -692,15 +768,7 @@ def lifecycle(config, app, owner, hud):
     time.sleep(4)
     assert len(samples) > count
     click(*DISABLE)
-    for _ in range(40):
-        if not streams and not plugin_processes(app):
-            break
-        time.sleep(0.25)
-    log(f"Disabled in {HOST}. Samples {len(samples)}, streams {len(streams)}, children {len(plugin_processes(app))}, old handle {u.IsWindow(hud)}, HUD class {bool(u.FindWindowW('OxideGlassV1', 'SSH Glass'))}")
-    assert not streams and not plugin_processes(app)
-    assert not u.FindWindowW("OxideGlassV1", "SSH Glass")
-    assert not any(p.is_running() for p in tracked)
-    assert PLUGIN.exists()
+    await_shutdown(app, tracked, "disabled")
     save_window("stopped", owner)
     click(*DISABLE)
     time.sleep(3)
@@ -709,29 +777,28 @@ def lifecycle(config, app, owner, hud):
     tracked = child.children() + [child]
     # Re-establish a live HUD before uninstalling it via Plugin Manager.
     click(560 if LEGACY else 365, 46)
-    for attempt in range(48):
+    for _ in range(48):
         if streams and title(owner) == "Loopback":
             break
-        if LEGACY and attempt == 22:
-            click(367, 46)
-            click(562, 46)
         time.sleep(0.4)
     assert streams and title(owner) == "Loopback"
     manager(owner)
-    if LEGACY:
-        # Older managers try to delete the EXE before stopping the process.
+    direct = "--direct" in sys.argv
+    if LEGACY or (HOST == "2.6.0" and not direct):
+        # The stock remover does not join runtime deactivation before deletion.
+        # Verify the process, its SSH children and the card are gone first.
         click(*DISABLE)
-        time.sleep(3)
-        assert not streams and not plugin_processes(app)
+        await_shutdown(app, tracked, "before-uninstall")
+        save_window("ready-to-remove", owner)
+    else:
+        assert streams and child.is_running()
+    assert title(owner) == "Plugin Manager"
+    log(f"Clicking Remove at {REMOVE}, active={child.is_running()}, streams={len(streams)}")
     click(*REMOVE)
-    for _ in range(40):
-        if not PLUGIN.exists() and not streams and not plugin_processes(app):
-            break
-        time.sleep(0.25)
-    save_window("uninstall", owner)
-    assert not PLUGIN.exists() and not streams and not plugin_processes(app)
-    assert not any(p.is_running() for p in tracked)
-    assert not u.FindWindowW("OxideGlassV1", "SSH Glass")
+    try:
+        await_shutdown(app, tracked, "uninstall", removed=True)
+    finally:
+        save_window("uninstall", owner)
     click(560 if LEGACY else 365, 46)
     assert title(owner) == "Loopback"
     type_key(ord("Z"))
@@ -804,7 +871,10 @@ def test():
             "version": 1, "storage": {PLUGIN_ID: {"glassProfiles": prefs}}
         }))
     app, owner, hud = launch(config, True)
-    if "--lifecycle" in sys.argv:
+    if "--disconnect" in sys.argv:
+        disconnect(app, owner, hud)
+        return
+    if "--lifecycle" in sys.argv or "--direct" in sys.argv:
         lifecycle(config, app, owner, hud)
         return
     split_hover(owner)

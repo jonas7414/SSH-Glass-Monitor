@@ -14,6 +14,7 @@ mod details;
 mod disk;
 use disk::Disk;
 mod identity;
+mod legacy;
 #[cfg(any(windows, test))]
 mod meter;
 #[cfg(any(windows, test))]
@@ -298,7 +299,7 @@ fn start_session_feed(
     ui: &mut settings::Settings,
     rx: &mpsc::Receiver<Input>,
     activation_id: &str,
-) -> io::Result<Option<Value>> {
+) -> io::Result<Option<legacy::Feed>> {
     let id = "glass-host-version";
     settings::request(id, "app", "getVersion", json!({}))?;
     // A manually extracted ZIP can bypass the host's engine range check.
@@ -325,8 +326,9 @@ fn start_session_feed(
     }
     ui.start()?;
     if ui.needs_session_events() {
-        settings::request("tree-initial", "sessions", "getTree", json!({}))?;
-        Ok(Some(Value::Null))
+        let mut feed = legacy::Feed::default();
+        feed.refresh(None)?;
+        Ok(Some(feed))
     } else {
         Ok(None)
     }
@@ -435,17 +437,20 @@ fn run() -> io::Result<()> {
     let mut workers = sampler::Workers::default();
     let mut theme_seq = 0u64;
     let mut theme_id = String::new();
-    let mut initial_pending = false;
-    let mut event_tree = None;
+    let mut legacy: Option<legacy::Feed> = None;
     loop {
         if active && Instant::now() >= next {
             ui.check_timeout(Instant::now())?;
-            if let Some(tree) = &event_tree {
+            if let Some(feed) = legacy.as_mut() {
                 // Visibility and SSH readiness can change without a tree event.
                 // Do not queue repeated host requests on an idle legacy pipe.
-                sampler::sync(&shared, &mut workers, tree, &ui.saved);
-                ui.observe(&shared, &workers);
-                ui.sync_controls(&shared)?;
+                if feed.tick(&shared, Instant::now()) {
+                    update_monitors(&mut ui, &shared, &mut workers, &feed.tree)?;
+                } else {
+                    sampler::sync(&shared, &mut workers, &feed.tree, &ui.saved);
+                    ui.observe(&shared, &workers);
+                    ui.sync_controls(&shared)?;
+                }
             } else {
                 let now = Instant::now();
                 if poll.expired(now) {
@@ -489,16 +494,16 @@ fn run() -> io::Result<()> {
                 {
                     shared.lock().unwrap().theme = theme;
                 }
-            } else if (id == "tree-initial" && initial_pending) || poll.accept(id, Instant::now()) {
-                initial_pending = false;
+            } else if let Some(feed) = legacy.as_mut()
+                && feed.accept(id, r, Instant::now())
+            {
+                update_monitors(&mut ui, &shared, &mut workers, &feed.tree)?;
+            } else if poll.accept(id, Instant::now()) {
                 let tree = if r["status"] == "ok" {
                     &r["value"]
                 } else {
                     &Value::Null
                 };
-                if let Some(cached) = event_tree.as_mut() {
-                    cached.clone_from(tree);
-                }
                 update_monitors(&mut ui, &shared, &mut workers, tree)?;
             } else {
                 ui.response(id, r)?;
@@ -516,17 +521,21 @@ fn run() -> io::Result<()> {
             "activate"
                 if !active
                     && k["manifest"]["id"] == PLUGIN_ID
-                    && ["sessions.read", "ui.write", "plugin.settings.write"]
-                        .iter()
-                        .all(|cap| {
-                            k["permissions"]["capabilities"]
-                                .as_array()
-                                .is_some_and(|a| a.iter().any(|v| v == cap))
-                        }) =>
+                    && [
+                        "sessions.read",
+                        "ui.write",
+                        "plugin.settings.write",
+                        "events.emit",
+                    ]
+                    .iter()
+                    .all(|cap| {
+                        k["permissions"]["capabilities"]
+                            .as_array()
+                            .is_some_and(|a| a.iter().any(|v| v == cap))
+                    }) =>
             {
                 active = true;
-                event_tree = start_session_feed(&mut ui, &rx, id)?;
-                initial_pending = event_tree.is_some();
+                legacy = start_session_feed(&mut ui, &rx, id)?;
                 theme_id = settings::request_theme(theme_seq)?;
                 #[cfg(windows)]
                 win::start(shared.clone(), wake.clone());
@@ -536,12 +545,10 @@ fn run() -> io::Result<()> {
             }
             "health" => json!({"ok":active}),
             "sendEvent" if active => {
-                if let Some(cached) = event_tree.as_mut() {
-                    if k["event"]["name"] == "sessions.treeChanged" {
-                        initial_pending = false;
-                        cached.clone_from(&k["event"]["payload"]);
-                    }
-                    update_monitors(&mut ui, &shared, &mut workers, cached)?;
+                if let Some(feed) = legacy.as_mut()
+                    && feed.refresh(Some(&k["event"]))?
+                {
+                    update_monitors(&mut ui, &shared, &mut workers, &feed.tree)?;
                 }
                 if k["event"]["name"] == "app.themeChanged" {
                     // A rapid second switch invalidates any older in-flight response.

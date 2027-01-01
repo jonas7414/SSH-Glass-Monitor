@@ -243,13 +243,14 @@ impl Settings {
         if self.needs_session_events() {
             subscribe("glass-sessions", "sessions.treeChanged")?;
             subscribe("glass-layout", "ui.layoutChanged")?;
+            subscribe("glass-recheck", legacy::CHECK)?;
         }
         register(
             "sidebar-panel",
             PANEL,
             json!({"kind":"form","title":"SSH Glass","sections":[{"id":"glass","controls":[
                {"kind":"row","children":[{"kind":"button","id":"open","label":"Settings","icon":"settings","variant":"outline","size":"small"}]},
-               {"kind":"markdown","text":"Allow direct SSH in Settings before monitoring a host. OxideTerm may hide proxy settings. Sampling continues in background tabs. Use Stop in Settings to disconnect the monitor. Drag the six dots to move or the lower-left corner to resize. Each server remembers its layout. Right-click the dots to reset."}
+               {"kind":"markdown","text":"Allow direct SSH in Settings before monitoring a host. OxideTerm may hide proxy settings. Sampling continues in background tabs. Use Stop in Settings to disconnect the monitor. Before uninstalling, disable SSH Glass in Plugin Manager and wait for oxide-hud.exe to exit. Drag the six dots to move or the lower-left corner to resize. Each server remembers its layout. Right-click the dots to reset."}
             ]}]}),
         )?;
         self.render()?;
@@ -895,6 +896,11 @@ impl Settings {
             controls.push(self.editor());
         }
         if self.ready {
+            if self.needs_session_events() {
+                // Clicking sends ui.event, which also refreshes an empty tree.
+                controls.push(json!({"kind":"row","children":[{"kind":"button",
+                    "id":"refreshSessions","label":"Refresh sessions","size":"small","variant":"outline"}]}));
+            }
             if self.recovered {
                 controls.push(json!({"kind":"markdown","text":"Stop history could not be confirmed. Previous direct SSH approvals are paused. Review hosts before granting access again."}));
             }

@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   desktop:
-    name: ${{ matrix.version }} / ${{ matrix.test }}
+    name: ${{ matrix.version }} / ${{ matrix.test }}${{ matrix.trial && format('-{0}', matrix.trial) || '' }}
     runs-on: windows-2022
     timeout-minutes: 12
     strategy:
@@ -21,13 +21,38 @@ jobs:
         include:
           - version: '2.0.13'
             test: lifecycle
-            digest: 491ee3b4f42bbeb855d443df8d6d0dfdd66261ef79a54fe996c0549e24f82009
+            digest: &legacy 491ee3b4f42bbeb855d443df8d6d0dfdd66261ef79a54fe996c0549e24f82009
+          # Separate clean desktops. Each trial must pass on its first attempt.
+          - version: '2.0.13'
+            test: disconnect
+            digest: *legacy
+            trial: 1
+          - version: '2.0.13'
+            test: disconnect
+            digest: *legacy
+            trial: 2
+          - version: '2.0.13'
+            test: disconnect
+            digest: *legacy
+            trial: 3
           - version: '2.7.0-beta.4'
             test: lifecycle
             digest: 8646b1e3c2bf8f305aaab2e1a1974fabf04c15d69532d88bf84d0285ed2849cc
           - version: '2.6.0'
             test: lifecycle
             digest: &stable 7b5c1b3784c4a8fe7461450e403c66b135b955da463fa148e003d3e27852a443
+            trial: 1
+          - version: '2.6.0'
+            test: lifecycle
+            digest: *stable
+            trial: 2
+          - version: '2.6.0'
+            test: lifecycle
+            digest: *stable
+            trial: 3
+          - version: '2.6.0'
+            test: direct
+            digest: *stable
           - version: '2.6.0'
             test: layout
             digest: *stable
@@ -94,6 +119,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: desktop-${{ matrix.version }}-${{ matrix.test }}
+          name: desktop-${{ matrix.version }}-${{ matrix.test }}${{ matrix.trial && format('-{0}', matrix.trial) || '' }}
           path: evidence/
           retention-days: 14
