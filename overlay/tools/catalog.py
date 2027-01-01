@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 summaries = {
-    "events.emit": "On older hosts, requests one fresh session snapshot with a plugin event containing no session data.",
+    "events.emit": "All versions require events.emit. Only 2.0.13–2.2.4 send the plugin event recheck, with no session data.",
     "sessions.read": "Matches active SSH sessions to terminal windows for automatic monitoring.",
     "ui.write": "Adds the SSH Glass sidebar and settings tab. A native process draws the floating card.",
     "plugin.settings.write": "Saves host preferences and layout. A local revision marker detects stale SSH approvals after restart.",
@@ -25,6 +25,7 @@ payload = (dest.parent / name).read_bytes()
 assert package["size"] == len(payload)
 assert package["checksum"] == "sha256:" + hashlib.sha256(payload).hexdigest()
 entry["capabilitiesSummary"] = list(summaries.values()) + [
+    "The ID now matches SSH Glass Monitor. Disable io.github.oxide-hud and approve the new plugin separately.",
     "After host or global approval, opens separate direct SSH logins with local keys or OpenSSH. Samples in background tabs."
 ]
 assert all(len(item) <= 128 for item in entry["capabilitiesSummary"])

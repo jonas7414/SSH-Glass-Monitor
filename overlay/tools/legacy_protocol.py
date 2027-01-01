@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -36,12 +37,15 @@ def exercise(binary, manifest, node, log, update=lambda: None, live=None):
         def respond(i, value):
             send(i, result=dict(status="ok", value=value))
 
-        def drive(label, snapshot, event=None, hold=False):
+        elapsed = {}
+
+        def drive(label, snapshot, event=None, hold=False, *, payload=None, expected=(1, 1)):
             nonlocal schema, subscription
             if event is None:
                 kind = dict(type="activate", manifest=manifest, permissions=manifest["permissions"])
             else:
-                kind = dict(type="sendEvent", event=dict(name=event, payload={}))
+                kind = dict(type="sendEvent", event=dict(name=event, payload={} if payload is None else payload))
+            begin = time.monotonic()
             send(label, kind=kind)
             calls = []
             delayed = None
@@ -55,8 +59,9 @@ def exercise(binary, manifest, node, log, update=lambda: None, live=None):
                 i = frame.get("requestId")
                 if "result" in frame:
                     assert i == label and frame["result"]["status"] == "ok", frame
-                    assert calls.count("getTree") == 1, (label, calls)
-                    assert calls.count("emit") == int(event != check), (label, calls)
+                    elapsed[label] = (time.monotonic() - begin) * 1000
+                    counts = (calls.count("getTree"), calls.count("emit"))
+                    assert counts == ((1, 0) if event == check else expected), (label, calls)
                     transitions.append(label)
                     return delayed
                 reg = frame.get("registration", {})
@@ -111,9 +116,34 @@ def exercise(binary, manifest, node, log, update=lambda: None, live=None):
                 until = time.monotonic() + 7
                 wait_for(lambda: time.monotonic() > until, 9)
                 assert len(samples) == before and len(starts) == 1 and not streams
-            drive("manual", [], "ui.event")
+            control = dict(surfaceKind="tab", surfaceId="glass-settings", type="click",
+                           controlId="refreshSessions")
+            drive("manual", [], "ui.event", payload=control, expected=(1, 0))
             assert "Connect a Linux SSH host" in schema
-            drive("manual-check", [], check)
+            for i in range(30):
+                drive(f"edit-{i}", [], "ui.event", payload=dict(control, type="change",
+                      controlId="opacity", value=65), expected=(0, 0))
+            drive("theme", [], "app.themeChanged", expected=(0, 0))
+            drive("burst", [], "ui.layoutChanged", payload=dict(tabCount=1))
+            drive("burst-tree", [], "sessions.treeChanged", payload=[], expected=(0, 0))
+            drive("burst-check", [], check)
+
+            # Space trials beyond the 600 ms burst guard so it cannot hide a delay.
+            layout, idle = [], []
+            for i in range(6):
+                time.sleep(.65)
+                drive("layout", [], "ui.layoutChanged", payload=dict(tabCount=i+2))
+                layout.append(elapsed["layout"])
+                drive("layout-check", pending, check)
+                drive("idle", pending, "sessions.treeChanged", payload=pending, expected=(0, 1))
+                idle.append(elapsed["idle"])
+                drive("idle-check", [], check)
+            for group, values in [("non-SSH layout", layout), ("unchanged connected", idle)]:
+                log(f"Legacy {group} ACK ms, n={len(values)}, median={statistics.median(values):.2f}, "
+                    f"max={max(values):.2f}, >=150ms={sum(t >= 150 for t in values)}")
+                assert statistics.median(values) < 100 and sum(t >= 150 for t in values) <= 1, values
+            log("Legacy controls: 30 edits with no tree calls or rechecks, one manual query, "
+                "one callback for overlapping layout and tree events.")
             log("Legacy frozen snapshots: recovered first session and last disconnect without tree events. "
                 "Ignored stale response. No recursive recheck.")
         finally:

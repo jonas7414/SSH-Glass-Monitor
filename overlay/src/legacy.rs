@@ -11,7 +11,7 @@ pub struct Feed {
     pub tree: Value,
     seq: u64,
     last_settle: Option<Instant>,
-    tabs: u64,
+    recheck_sent: Option<Instant>,
     trace: Option<(std::fs::File, Instant)>,
     pending: Option<String>,
     waiting_since: Option<Instant>,
@@ -51,31 +51,50 @@ impl Feed {
     // twice, then reset the comparison baseline to active. Allow two host
     // ticks before it applies our effect. Bound the cost to one per burst.
     pub fn opening(&mut self, event: &Value, now: Instant) -> bool {
-        let opening = match event["name"].as_str() {
-            Some("ui.layoutChanged") => {
-                let tabs = event["payload"]["tabCount"].as_u64().unwrap_or(self.tabs);
-                let previous = std::mem::replace(&mut self.tabs, tabs);
-                tabs > previous
-            }
-            Some("sessions.treeChanged") => self.tree.as_array().is_some_and(|nodes| {
-                nodes.iter().any(|n| {
-                    matches!(
-                        n["connectionState"].as_str(),
-                        Some("connecting" | "connected")
-                    )
-                })
-            }),
-            _ => false,
-        };
-        if opening
-            && self
+        if event["name"] != "sessions.treeChanged"
+            || self
                 .last_settle
-                .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(600))
+                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(600))
         {
-            self.last_settle = Some(now);
-            return true;
+            return false;
         }
-        false
+        // Layout only reports tab counts, not SSH activity. Compare stable
+        // node IDs before replacing the tree. Active -> connected is a close.
+        let previous: HashMap<_, _> = self
+            .tree
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|n| Some((n["id"].as_str()?, n["connectionState"].as_str()?)))
+            .collect();
+        let opening = event["payload"].as_array().into_iter().flatten().any(|n| {
+            let Some(id) = n["id"].as_str().filter(|s| !s.is_empty()) else {
+                return false;
+            };
+            let old = previous.get(id).copied();
+            match n["connectionState"].as_str() {
+                Some("connecting") => old != Some("connecting"),
+                Some("connected") => !matches!(old, Some("connected" | "active")),
+                _ => false,
+            }
+        });
+        if opening {
+            self.last_settle = Some(now);
+        }
+        opening
+    }
+
+    // The callback asks for the latest snapshot, so events received while
+    // it is queued share it. A lost notification must not block future ones.
+    fn schedule(&mut self, now: Instant) -> bool {
+        if self
+            .recheck_sent
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(600))
+        {
+            return false;
+        }
+        self.recheck_sent = Some(now);
+        true
     }
 
     fn begin(&mut self, now: Instant) -> String {
@@ -167,6 +186,15 @@ impl Feed {
             Some("ui.layoutChanged") => 'L',
             _ => 'E',
         });
+        // Settings edits and theme notifications do not invalidate sessions.
+        // A manual refresh needs only the snapshot taken at the button click.
+        let manual = event.is_some_and(settings::refresh_clicked);
+        match name {
+            Some(CHECK) => self.recheck_sent = None,
+            Some("sessions.treeChanged" | "ui.layoutChanged") => (),
+            _ if event.is_some() && !manual => return Ok(false),
+            _ => (),
+        }
         let changed = name == Some("sessions.treeChanged");
         if let Some(ev) = event.filter(|_| changed) {
             self.replace(&ev["payload"]);
@@ -178,7 +206,7 @@ impl Feed {
                 json!({}),
             )?;
         }
-        if name != Some(CHECK) {
+        if !manual && name != Some(CHECK) && self.schedule(Instant::now()) {
             self.seq += 1;
             settings::request(
                 &format!("recheck-{}", self.seq),
@@ -195,20 +223,35 @@ impl Feed {
 mod tests {
     use super::*;
     #[test]
-    fn only_opening_transitions_settle_once_per_burst() {
+    fn only_new_ssh_transitions_settle_once_per_burst() {
         let mut feed = Feed::default();
         let now = Instant::now();
-        let layout = |n| json!({"name":"ui.layoutChanged","payload":{"tabCount":n}});
-        assert!(feed.opening(&layout(2), now));
-        assert!(!feed.opening(&layout(3), now));
+        let layout = json!({"name":"ui.layoutChanged","payload":{"tabCount":20}});
+        let tree = |nodes: Value| json!({"name":"sessions.treeChanged","payload":nodes});
+        let idle = json!({"id":"one","connectionState":"connected"});
+        let starting = json!({"id":"two","connectionState":"connecting"});
+        assert!(!feed.opening(&layout, now));
+        assert!(feed.opening(&tree(json!([idle])), now));
+        feed.replace(&json!([idle]));
+        assert!(!feed.opening(&tree(json!([idle, starting])), now));
         let later = now + TREE_INTERVAL;
-        assert!(!feed.opening(&layout(3), later));
-        assert!(!feed.opening(&layout(2), later));
-        let tree = json!({"name":"sessions.treeChanged"});
-        assert!(!feed.opening(&tree, later));
-        feed.replace(&json!([{"connectionState":"connected"}]));
-        assert!(feed.opening(&tree, later));
-        assert!(!feed.opening(&json!({"name":CHECK}), later + TREE_INTERVAL));
+        assert!(!feed.opening(&tree(json!([idle])), later));
+        assert!(!feed.opening(&layout, later));
+        assert!(feed.opening(&tree(json!([starting, idle])), later));
+        feed.replace(&json!([idle, starting]));
+        assert!(!feed.opening(&tree(json!([starting, idle])), later + TREE_INTERVAL));
+        feed.replace(&json!([{"id":"one","connectionState":"active"}]));
+        assert!(!feed.opening(&tree(json!([idle])), later + TREE_INTERVAL));
+        assert!(!feed.opening(&tree(json!([])), later + TREE_INTERVAL));
+    }
+
+    #[test]
+    fn lost_recheck_does_not_suppress_later_events() {
+        let mut feed = Feed::default();
+        let now = Instant::now();
+        assert!(feed.schedule(now));
+        assert!(!feed.schedule(now + Duration::from_millis(599)));
+        assert!(feed.schedule(now + Duration::from_millis(600)));
     }
 
     #[test]

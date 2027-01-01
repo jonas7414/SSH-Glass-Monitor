@@ -546,6 +546,9 @@ fn run() -> io::Result<()> {
             }
             "health" => json!({"ok":active}),
             "sendEvent" if active => {
+                let opening = legacy
+                    .as_mut()
+                    .is_some_and(|feed| feed.opening(&k["event"], Instant::now()));
                 if let Some(feed) = legacy.as_mut()
                     && feed.refresh(Some(&k["event"]))?
                 {
@@ -564,9 +567,7 @@ fn run() -> io::Result<()> {
                     #[cfg(windows)]
                     ui.sync_preview(&shared);
                 }
-                if let Some(feed) = legacy.as_mut()
-                    && feed.opening(&k["event"], Instant::now())
-                {
+                if opening {
                     // Host input/output is serialized on legacy versions. Only
                     // settle once the sampler has processed any disconnects.
                     std::thread::sleep(Duration::from_millis(200));

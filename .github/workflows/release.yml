@@ -81,6 +81,9 @@ jobs:
         run: |
           cargo +stable build --locked --release
           python package.py target/release/oxide-hud.exe
+      - name: Check legacy event latency and call counts on the release binary
+        working-directory: overlay
+        run: python tools/legacy_protocol.py target/release/oxide-hud.exe
       - uses: actions/upload-artifact@v4
         with:
           name: ssh-glass

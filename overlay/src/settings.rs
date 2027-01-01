@@ -10,6 +10,15 @@ pub const TITLE: &str = "SSH Glass Settings";
 const PANEL: &str = "glass-panel";
 const KEY: &str = "glassProfiles";
 
+pub(super) fn refresh_clicked(event: &Value) -> bool {
+    let p = &event["payload"];
+    event["name"] == "ui.event"
+        && p["surfaceKind"] == "tab"
+        && p["surfaceId"] == TAB
+        && p["type"] == "click"
+        && p["controlId"] == "refreshSessions"
+}
+
 fn register(kind: &str, id: &str, schema: Value) -> io::Result<()> {
     let metadata = if kind == "tab" {
         json!({"tabId":id,"schema":schema})

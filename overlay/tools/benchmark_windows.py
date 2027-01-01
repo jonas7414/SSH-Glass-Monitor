@@ -116,8 +116,13 @@ async def run_mode(directory, mode, report):
     async def protocol():
         send("start", kind=dict(type="activate", manifest=MANIFEST, permissions=MANIFEST["permissions"]))
         connected = False
+        recheck = False
         while line := await hud.stdout.readline():
             call = json.loads(line)["payload"]
+            if legacy and "result" in call and recheck:
+                recheck = False
+                send(f"check-{requests['emit']}", kind=dict(type="sendEvent", event=dict(
+                    name=f"plugin.{MANIFEST['id']}:recheck", payload={})))
             if legacy and call.get("requestId") == "start" and "result" in call:
                 assert "sessions.treeChanged" in subscriptions
                 connected = True
@@ -132,6 +137,9 @@ async def run_mode(directory, mode, report):
                     badges.add(expected_badge)
             if call.get("type") == "callHostApi":
                 requests[call["method"]] += 1
+                if call["method"] == "emit":
+                    assert legacy and not recheck and call["args"] == {"name": "recheck"}
+                    recheck = True
                 result = {"emit": {"emitted": True}, "getTree": [] if legacy and not connected else tree, "getTokens": {}, "getVersion": host_version,
                           "get": dict(opacity=65, hosts=hosts, autoDirect=True)}[call["method"]]
                 send(call["requestId"], result=dict(status="ok", value=result))
@@ -180,7 +188,7 @@ async def run_mode(directory, mode, report):
             tasks[1].result()
         assert requests["getVersion"] == 1
         if legacy:
-            assert requests["getTree"] == 2 and requests["emit"] == 3, "Unexpected requests between events"
+            assert requests["getTree"] == 5 and requests["emit"] == 3, "Unexpected requests between events"
         else:
             assert requests["getTree"] >= 5 and "sessions.treeChanged" not in subscriptions
         assert expected_badge in badges, f"Missing status badge {expected_badge}"
@@ -191,6 +199,7 @@ async def run_mode(directory, mode, report):
         elapsed = sum(s for _, s, _ in intervals)
         fps = sum(n for n, _, _ in intervals) / elapsed
         per_card = sum(n for _, _, n in intervals) / (8 * elapsed)
+        assert 29 <= fps <= 31 and 29 <= per_card <= 31, (mode, fps, per_card, intervals)
         report[mode] = dict(usage=usage, backend=expected_badge, simulatedHost=host_version, fps=fps, presentationsPerCard=per_card,
                             intervals=intervals, connections=len(logins))
         print(json.dumps(report[mode], indent=2))

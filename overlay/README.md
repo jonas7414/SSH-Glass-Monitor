@@ -32,10 +32,12 @@ After approval, a visible SSH terminal can start a second login. Monitoring cont
 
 | Permission | What SSH Glass uses it for |
 | --- | --- |
-| `events.emit` | On 2.0.13–2.2.4, send a single plugin-scoped recheck notification with no session data after a host event. |
+| `events.emit` | Only on 2.0.13–2.2.4, request a fresh session snapshot after activation, layout or session changes. The plugin sends only the event name `recheck`. |
 | `sessions.read` | Read SSH node, parent, terminal and connection IDs, labels, addresses, ports and usernames to match active sessions. |
 | `ui.write` | Add the sidebar entry and settings tab. |
 | `plugin.settings.write` | Store `glassProfiles` in plugin storage, including saved endpoints, file paths, mounts, stopped profiles, display options and the last 100 customized layouts. |
+
+One Windows package supports all listed versions, so 2.2.5 and later also require approval for `events.emit` but use polling and never send this event. Older hosts can return a stale snapshot within one request. SSH Glass combines pending rechecks and may wait 200 ms for a new SSH connection transition. Editing display options does not trigger a recheck.
 
 The native process runs as your Windows user. It matches OxideTerm window titles, checks pointer position for hover details and handles dragging, resizing and disk selection. A fixed script reads `/proc` and `df`. Optional **Logged-in users** reads account names, source addresses and login times from `who`. Optional CPU and RAM rankings request PIDs, short names and percentages on hover. Readings and detail results stay in memory. The plugin sends no telemetry and stores no private key contents or passwords.
 
@@ -44,6 +46,8 @@ The native process runs as your Windows user. It matches OxideTerm window titles
 The [third-party notices](THIRD_PARTY_NOTICES.txt) cover Rust dependencies. Both ZIPs include the project license and these notices. Marketplace v1 is frozen. New listings and updates require a v2-capable client. The published ZIPs are available independently of catalog inclusion.
 
 ## Install on Windows x64
+
+Starting with v0.2.22, the stable ID `io.github.ssh-glass-monitor` matches the project name. An in-place update cannot transfer permissions from the former ID.
 
 **Moving from `io.github.oxide-hud`** (including the earlier v0.2.22 draft) — Disable the old plugin before enabling the new one. Keep the old plugin installed until you have verified the move. OxideTerm treats `io.github.ssh-glass-monitor` as a separate plugin with new permission approval. Without migration the list of stopped hosts is lost. Enabling automatic direct access could restart those monitors.
 
