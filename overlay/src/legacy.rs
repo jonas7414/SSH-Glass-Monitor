@@ -6,12 +6,16 @@ use super::*;
 
 pub const CHECK: &str = "plugin.io.github.ssh-glass-monitor:recheck";
 
+const BURST: Duration = Duration::from_millis(600);
+
 #[derive(Default)]
 pub struct Feed {
     pub tree: Value,
     seq: u64,
     last_settle: Option<Instant>,
     recheck_sent: Option<Instant>,
+    snapshot_opening: Option<(String, Instant)>,
+    tabs: u64,
     trace: Option<(std::fs::File, Instant)>,
     pending: Option<String>,
     waiting_since: Option<Instant>,
@@ -51,13 +55,42 @@ impl Feed {
     // twice, then reset the comparison baseline to active. Allow two host
     // ticks before it applies our effect. Bound the cost to one per burst.
     pub fn opening(&mut self, event: &Value, now: Instant) -> bool {
-        if event["name"] != "sessions.treeChanged"
+        let transition = match event["name"].as_str() {
+            Some("sessions.treeChanged") => self.new_connection(&event["payload"]).is_some(),
+            Some("ui.layoutChanged") => {
+                let count = event["payload"]["tabCount"].as_u64().unwrap_or(self.tabs);
+                let old = std::mem::replace(&mut self.tabs, count);
+                count > old
+                    && self
+                        .snapshot_opening
+                        .take()
+                        .is_some_and(|(_, t)| now.duration_since(t) < BURST)
+            }
+            _ => false,
+        };
+        if !transition
             || self
                 .last_settle
-                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(600))
+                .is_some_and(|t| now.duration_since(t) < BURST)
         {
             return false;
         }
+        self.last_settle = Some(now);
+        true
+    }
+
+    fn new_connection<'a>(&self, tree: &'a Value) -> Option<&'a str> {
+        let mut candidates = tree
+            .as_array()?
+            .iter()
+            .filter(|n| {
+                matches!(
+                    n["connectionState"].as_str(),
+                    Some("connecting" | "connected")
+                )
+            })
+            .peekable();
+        candidates.peek()?;
         // Layout only reports tab counts, not SSH activity. Compare stable
         // node IDs before replacing the tree. Active -> connected is a close.
         let previous: HashMap<_, _> = self
@@ -67,21 +100,16 @@ impl Feed {
             .flatten()
             .filter_map(|n| Some((n["id"].as_str()?, n["connectionState"].as_str()?)))
             .collect();
-        let opening = event["payload"].as_array().into_iter().flatten().any(|n| {
-            let Some(id) = n["id"].as_str().filter(|s| !s.is_empty()) else {
-                return false;
-            };
+        candidates.find_map(|n| {
+            let id = n["id"].as_str().filter(|s| !s.is_empty())?;
             let old = previous.get(id).copied();
-            match n["connectionState"].as_str() {
-                Some("connecting") => old != Some("connecting"),
-                Some("connected") => !matches!(old, Some("connected" | "active")),
-                _ => false,
-            }
-        });
-        if opening {
-            self.last_settle = Some(now);
-        }
-        opening
+            let new = if n["connectionState"] == "connecting" {
+                old != Some("connecting")
+            } else {
+                !matches!(old, Some("active" | "connected"))
+            };
+            new.then_some(id)
+        })
     }
 
     // The callback asks for the latest snapshot, so events received while
@@ -89,7 +117,7 @@ impl Feed {
     fn schedule(&mut self, now: Instant) -> bool {
         if self
             .recheck_sent
-            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(600))
+            .is_some_and(|t| now.duration_since(t) < BURST)
         {
             return false;
         }
@@ -110,6 +138,7 @@ impl Feed {
         self.waiting_since = None;
         self.missing.clear();
         self.visible.clear();
+        self.snapshot_opening = None;
         self.tree.clone_from(tree);
     }
 
@@ -118,7 +147,29 @@ impl Feed {
             return false;
         }
         if result["status"] == "ok" && !self.overdue(now) {
-            self.replace(&result["value"]);
+            // On startup a frozen API result can be the only indication of
+            // a new SSH connection. Allow one imminent layout increase to
+            // settle it. Identical replies never renew this short window.
+            let tree = &result["value"];
+            let opening = self
+                .new_connection(tree)
+                .map(|id| (id.to_owned(), now))
+                .or_else(|| {
+                    self.snapshot_opening.take().filter(|(id, t)| {
+                        now.duration_since(*t) < BURST
+                            && tree.as_array().is_some_and(|nodes| {
+                                nodes.iter().any(|n| {
+                                    n["id"] == id.as_str()
+                                        && matches!(
+                                            n["connectionState"].as_str(),
+                                            Some("connecting" | "connected")
+                                        )
+                                })
+                            })
+                    })
+                });
+            self.replace(tree);
+            self.snapshot_opening = opening;
         } else {
             self.replace(&Value::Null);
         }
@@ -243,6 +294,30 @@ mod tests {
         feed.replace(&json!([{"id":"one","connectionState":"active"}]));
         assert!(!feed.opening(&tree(json!([idle])), later + TREE_INTERVAL));
         assert!(!feed.opening(&tree(json!([])), later + TREE_INTERVAL));
+    }
+
+    #[test]
+    fn snapshot_only_transition_expires_and_is_not_renewed_by_identical_results() {
+        let now = Instant::now();
+        let pending = json!([{"id":"one","connectionState":"connected"}]);
+        let layout = |n| json!({"name":"ui.layoutChanged","payload":{"tabCount":n}});
+        let reply = |feed: &mut Feed, time: Instant, tree: &Value| {
+            let id = feed.begin(time);
+            assert!(feed.accept(&id, &json!({"status":"ok","value":tree}), time));
+        };
+        let mut feed = Feed::default();
+        reply(&mut feed, now, &pending);
+        reply(&mut feed, now + BURST / 2, &pending);
+        assert!(!feed.opening(&layout(1), now + BURST));
+        let mut feed = Feed::default();
+        reply(&mut feed, now, &pending);
+        reply(&mut feed, now, &json!([]));
+        assert!(!feed.opening(&layout(1), now));
+        reply(&mut feed, now, &pending);
+        assert!(!feed.opening(&layout(1), now));
+        assert!(feed.opening(&layout(2), now));
+        assert!(feed.snapshot_opening.is_none());
+        assert!(!feed.opening(&layout(3), now + BURST));
     }
 
     #[test]

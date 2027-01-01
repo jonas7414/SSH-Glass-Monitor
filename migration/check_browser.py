@@ -2,10 +2,21 @@
 
 import copy
 import json
+import sys
+import traceback
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+def report_error(kind, error, trace):
+    # Keep the failing assertion visible even if the runner log expires.
+    last = traceback.extract_tb(trace)[-1]
+    message = f"{kind.__name__} at {last.filename}:{last.lineno} {last.line} {error}"
+    print("::error title=Edge migration::" + " ".join(message.splitlines())[:500].replace("%", "%25"))
+    sys.__excepthook__(kind, error, trace)
+
+
+sys.excepthook = report_error
 out = Path("evidence")
 out.mkdir(exist_ok=True)
 (downloaded,) = Path("dist").glob("SSH-Glass-*-Migrate.html")
@@ -56,7 +67,8 @@ with sync_playwright() as pw:
     with page.expect_download() as dl:
         page.locator("#save").click()
     download = dl.value
-    assert download.suggested_filename == "plugin-config.json"
+    assert download.failure() is None, download.failure()
+    assert download.suggested_filename == "plugin-config.json", download.suggested_filename
     data = json.loads(Path(download.path()).read_bytes())
     assert data["storage"][new] == config["storage"][old]
     assert "未覆寫" in choose(data) and not page.locator("#save").is_visible()

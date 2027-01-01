@@ -97,8 +97,12 @@ def exercise(binary, manifest, node, log, update=lambda: None, live=None):
             drive("activated-check", pending, check)
             # The terminal becomes active between capturing layout and applying
             # the effects. No sessions.treeChanged, even after a second tick.
-            drive("opening", pending, "ui.layoutChanged")
-            drive("opened", [node], check)
+            # Freeze each snapshot at dispatch. A premature callback still
+            # sees the pending node and the test cannot get its first sample.
+            ready_at = time.monotonic() + .18
+            drive("opening", pending, "ui.layoutChanged", payload=dict(tabCount=1))
+            drive("opened", [node] if time.monotonic() >= ready_at else pending, check)
+            assert elapsed["opening"] >= 180, elapsed
             if live:
                 streams, samples, starts = live
                 wait_for(lambda: len(samples) >= 3 and len(streams) == 1, 14)
