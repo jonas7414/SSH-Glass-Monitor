@@ -846,11 +846,46 @@ def config_state():
     return json.loads((DATA / "plugin-config.json").read_bytes())
 
 
+def find_remove_button(before, after):
+    # Error messages can wrap above the row. Match the unhovered trash icon
+    # from this very window, never click the old location on a failed match.
+    from math import sqrt
+
+    x, y = REMOVE
+
+    def patch(screen, cx, cy):
+        return screen.crop((cx - 8, cy - 8, cx + 8, cy + 8)).tobytes()
+
+    ref = patch(before.convert("L"), x, y)
+    total = sum(ref)
+    n = len(ref)
+    var = n * sum(a*a for a in ref) - total**2
+    assert var > 0, "No visible remove button before uninstall"
+    screen = after.convert("L")
+
+    def score(cx, cy):
+        pixels = patch(screen, cx, cy)
+        if max(pixels) - min(pixels) < 20:
+            return 0
+        s = sum(pixels)
+        cov = n * sum(a*b for a, b in zip(ref, pixels)) - total*s
+        return cov / sqrt(var * (n * sum(b*b for b in pixels) - s**2))
+
+    best = max((score(cx, cy), cx, cy)
+               for cy in range(y - 60, min(y + 180, screen.height - 8))
+               for cx in range(x - 12, x + 13))
+    correlation, cx, cy = best
+    log(f"Remove button after failure at {(cx, cy)}, similarity={correlation:.3f}")
+    assert correlation > .85, "Cannot reliably locate Remove after failure"
+    return cx, cy
+
+
 def direct_removal(app, owner, tracked):
     import win32con
     import win32file
 
     assert title(u.GetForegroundWindow()) == "Plugin Manager" and owner == u.GetForegroundWindow()
+    before = ImageGrab.grab()
     with ExitStack() as stack:
         if FORCE_LOCK:
             # Deny deletion, not reads, of our isolated test directory and manifest.
@@ -864,6 +899,7 @@ def direct_removal(app, owner, tracked):
                 stack.callback(handle.Close)
         click(*REMOVE, settle=0)
         result = await_shutdown(app, tracked, "uninstall", removed=True, allow_residue=True)
+        u.SetCursorPos(180, 610)
         time.sleep(.4)
         save_window("uninstall", owner)
         residue = result["directory"]
@@ -880,7 +916,9 @@ def direct_removal(app, owner, tracked):
 
     assert app.poll() is None and u.GetForegroundWindow() == owner and title(owner) == "Plugin Manager"
     assert not plugin_processes(app) and not streams
-    click(*REMOVE, settle=0)
+    button = find_remove_button(before, ImageGrab.grab())
+    assert u.GetForegroundWindow() == owner
+    click(*button, settle=0)
     try:
         await_shutdown(app, tracked, "retry", removed=True)
     finally:
