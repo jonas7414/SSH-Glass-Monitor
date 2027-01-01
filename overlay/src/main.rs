@@ -592,7 +592,31 @@ fn run() -> io::Result<()> {
         }
     }
 }
+// OxideTerm starts us inside the package. A Windows current directory can
+// hold a directory handle even after the parent application starts removal.
+// Use a stable OS directory before starting threads. Never write files here.
+#[cfg(windows)]
+fn system_dir() -> io::Result<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut path = [0u16; 32768];
+    // SAFETY: the buffer is writable for the specified number of UTF-16 units.
+    let len = unsafe { GetSystemDirectoryW(path.as_mut_ptr(), path.len() as u32) } as usize;
+    if len == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if len >= path.len() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "System directory path truncated",
+        ));
+    }
+    Ok(std::ffi::OsString::from_wide(&path[..len]).into())
+}
+
 fn main() -> io::Result<()> {
+    #[cfg(windows)]
+    std::env::set_current_dir(system_dir()?)?;
     run()
 }
 #[cfg(test)]

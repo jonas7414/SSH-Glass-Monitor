@@ -13,7 +13,7 @@
 
 ## Install or upgrade
 
-The minimum host is now **OxideTerm 2.0.13**. On Windows 2.0.10, disabling a plugin could leave its SSH connection running. Upgrade the host before installing. In Plugin Manager, disable SSH Glass and wait for `oxide-hud.exe` to exit before uninstalling. Direct removal in 2.6.0 can start deleting files while the process is still running.
+The minimum host is now **OxideTerm 2.0.13**. On Windows 2.0.10, disabling a plugin could leave its SSH connection running. Upgrade the host before installing. In Plugin Manager, disable SSH Glass and wait for `oxide-hud.exe` to exit before uninstalling. The HUD and its OpenSSH children now run with a working directory outside the package. Direct removal in 2.6.0 can still start deleting files while the process is running. Wait for those processes to exit and retry in Plugin Manager if necessary. Reinstalling the same ID requires fresh native approval but may reuse the saved direct SSH preferences after enabling.
 
 The stable ID `io.github.ssh-glass-monitor` now matches the project name.
 

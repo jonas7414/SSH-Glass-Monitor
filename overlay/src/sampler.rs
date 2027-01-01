@@ -775,6 +775,19 @@ fn compatibility_choice_is_scoped_to_the_connection_and_transport() {
     assert!(pool.fallback.is_empty());
 }
 
+#[cfg(windows)]
+#[test]
+fn openssh_uses_an_absolute_command_and_independent_working_directory() {
+    let system = crate::system_dir().unwrap();
+    assert!(system.is_absolute() && system.is_dir());
+    let cmd = ssh(&json!({"host":"lab","username":"dev","port":22})).unwrap();
+    assert_eq!(cmd.get_current_dir(), Some(system.as_path()));
+    assert_eq!(
+        cmd.get_program(),
+        system.join("OpenSSH/ssh.exe").as_os_str()
+    );
+}
+
 #[test]
 fn fallback_preserves_strict_openssh_checks() {
     let mut cfg = json!({"host":"lab","username":"dev","port":2222,
@@ -851,9 +864,10 @@ fn ssh(cfg: &Value) -> io::Result<Command> {
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt;
-        let root = std::env::var_os("SystemRoot").ok_or(io::ErrorKind::NotFound)?;
-        let mut c = Command::new(std::path::PathBuf::from(root).join("System32/OpenSSH/ssh.exe"));
-        c.creation_flags(0x08000000);
+        // Also covers disk scans. Never inherit the plugin installation directory.
+        let system = crate::system_dir()?;
+        let mut c = Command::new(system.join("OpenSSH/ssh.exe"));
+        c.current_dir(system).creation_flags(0x08000000);
         c
     };
     #[cfg(not(windows))]

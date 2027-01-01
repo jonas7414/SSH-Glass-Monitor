@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   desktop:
-    name: ${{ matrix.version }} / ${{ matrix.test }}${{ matrix.trial && format('-{0}', matrix.trial) || '' }}
+    name: ${{ matrix.version }} / ${{ matrix.test }}${{ matrix.backend && format('-{0}', matrix.backend) || '' }}${{ matrix.trial && format('-{0}', matrix.trial) || '' }}
     runs-on: windows-2022
     timeout-minutes: 12
     strategy:
@@ -49,18 +49,59 @@ jobs:
           - version: '2.6.0'
             test: lifecycle
             digest: &stable 7b5c1b3784c4a8fe7461450e403c66b135b955da463fa148e003d3e27852a443
+            backend: builtin
             trial: 1
           - version: '2.6.0'
             test: lifecycle
             digest: *stable
+            backend: openssh
             trial: 2
           - version: '2.6.0'
             test: lifecycle
             digest: *stable
             trial: 3
+          # Same stock installer, independent runners. A deliberate sharing
+          # violation exercises recovery even if all unimpeded attempts pass.
           - version: '2.6.0'
             test: direct
             digest: *stable
+            backend: builtin
+            trial: 1
+          - version: '2.6.0'
+            test: direct
+            digest: *stable
+            backend: builtin
+            trial: 2
+          - version: '2.6.0'
+            test: direct
+            digest: *stable
+            backend: openssh
+            trial: 1
+          - version: '2.6.0'
+            test: direct
+            digest: *stable
+            backend: openssh
+            trial: 2
+          - version: '2.6.0'
+            test: locked
+            digest: *stable
+            backend: builtin
+            trial: 1
+          - version: '2.6.0'
+            test: locked
+            digest: *stable
+            backend: builtin
+            trial: 2
+          - version: '2.6.0'
+            test: locked
+            digest: *stable
+            backend: openssh
+            trial: 1
+          - version: '2.6.0'
+            test: locked
+            digest: *stable
+            backend: openssh
+            trial: 2
           - version: '2.6.0'
             test: layout
             digest: *stable
@@ -78,6 +119,7 @@ jobs:
             digest: *stable
     env:
       OXIDETERM_VERSION: ${{ matrix.version }}
+      TEST_SSH_BACKEND: ${{ matrix.backend }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -127,6 +169,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: desktop-${{ matrix.version }}-${{ matrix.test }}${{ matrix.trial && format('-{0}', matrix.trial) || '' }}
+          name: desktop-${{ matrix.version }}-${{ matrix.test }}${{ matrix.backend && format('-{0}', matrix.backend) || '' }}${{ matrix.trial && format('-{0}', matrix.trial) || '' }}
           path: evidence/
           retention-days: 14

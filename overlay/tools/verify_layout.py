@@ -1,6 +1,7 @@
 """Exercise the actual installed x64 application on a disposable Windows runner."""
 
 import ctypes as ct
+from contextlib import ExitStack
 import json
 import os
 import subprocess
@@ -61,6 +62,11 @@ def click(x, y, *, popup=None, settle=.4):
 
 HOST = os.environ.get("OXIDETERM_VERSION", "2.6.0")
 LEGACY = HOST == "2.0.13"
+BACKEND = os.environ.get("TEST_SSH_BACKEND", "")
+FORCE_LOCK = "--locked" in sys.argv
+DIRECT = "--direct" in sys.argv or FORCE_LOCK
+assert not DIRECT or BACKEND in ("builtin", "openssh")
+assert not BACKEND or HOST == "2.6.0" and BACKEND in ("builtin", "openssh")
 # Enable button, active row power button and active row uninstall button.
 ENABLE, DISABLE, REMOVE = {
     "2.0.13": ((897, 519), (897, 519), (937, 519)),
@@ -144,10 +150,16 @@ def setup_endpoint():
     key = profile / "id_ed25519"
     if key.exists():
         raise RuntimeError("Expected a fresh runner without a client identity")
-    client = asyncssh.generate_private_key("ssh-ed25519")
-    client.write_private_key(key)
     public = profile / "id_ed25519.pub"
-    client.write_public_key(public)
+    if BACKEND:
+        assert not public.exists()
+        # Both backends must accept the exact same unencrypted OpenSSH format.
+        keygen = Path(os.environ["SystemRoot"]) / "System32/OpenSSH/ssh-keygen.exe"
+        subprocess.run([keygen, "-q", "-t", "ed25519", "-N", "", "-f", key], check=True)
+    else:
+        client = asyncssh.generate_private_key("ssh-ed25519")
+        client.write_private_key(key)
+        client.write_public_key(public)
     server = asyncssh.generate_private_key("ssh-ed25519")
     ready = threading.Event()
     script = (ROOT / "overlay/src/sample.sh").read_text().strip()
@@ -781,7 +793,7 @@ def shutdown_state(app, tracked):
                 hud=bool(u.FindWindowW("OxideGlassV1", "SSH Glass")))
 
 
-def await_shutdown(app, tracked, stage, removed=False):
+def await_shutdown(app, tracked, stage, removed=False, allow_residue=False):
     start = time.monotonic()
     history = []
     for _ in range(100):
@@ -796,7 +808,122 @@ def await_shutdown(app, tracked, stage, removed=False):
     assert not state["streams"], f"{stage} left SSH active"
     assert not state["children"] and not state["live"], f"{stage} left a process running"
     assert not state["hud"], f"{stage} left a HUD"
-    assert state["directory"] != removed, f"{stage} directory mismatch {state}"
+    if not allow_residue:
+        assert state["directory"] != removed, f"{stage} directory mismatch {state}"
+    return state
+
+
+def verify_backend(app):
+    (child,) = plugin_processes(app)
+    (stream,) = streams.copy()
+    version = stream.get_extra_info("client_version")
+    system = Path(os.environ["SystemRoot"]) / "System32"
+    children = child.children()
+    clients = [p for p in children if p.name().lower() == "ssh.exe"]
+    log(f"Backend requested={BACKEND}, observed={version}, ssh.exe={len(clients)}")
+    assert Path(child.exe()).samefile(PLUGIN / "bin/oxide-hud.exe")
+    assert Path(child.cwd()).samefile(system), child.cwd()
+    if BACKEND == "builtin":
+        assert "russh" in version and not clients, "Unexpected fallback"
+    else:
+        (client,) = clients
+        assert "OpenSSH" in version and Path(client.exe()).samefile(system / "OpenSSH/ssh.exe")
+        assert Path(client.cwd()).samefile(system), client.cwd()
+    log(f"Verified {BACKEND} working directory outside plugin for HUD and {len(clients)} SSH children")
+    return children + [child]
+
+
+def config_state():
+    return json.loads((DATA / "plugin-config.json").read_bytes())
+
+
+def direct_removal(app, owner, tracked):
+    import win32file
+
+    assert title(u.GetForegroundWindow()) == "Plugin Manager" and owner == u.GetForegroundWindow()
+    with ExitStack() as stack:
+        if FORCE_LOCK:
+            # Deny deletion, not reads, of our isolated test directory and manifest.
+            # Never touch a real installation or repair files between the clicks.
+            for path in [PLUGIN, PLUGIN / "plugin.json"]:
+                handle = win32file.CreateFile(str(path), 0x80, 3, None, 3, 0x02000000, None)
+                stack.callback(handle.Close)
+        click(*REMOVE, settle=0)
+        result = await_shutdown(app, tracked, "uninstall", removed=True, allow_residue=True)
+        time.sleep(.4)
+        save_window("uninstall", owner)
+        residue = result["directory"]
+        log(f"First removal backend={BACKEND} forced_lock={FORCE_LOCK} residue={residue}")
+        if FORCE_LOCK:
+            assert residue, "The controlled sharing violation did not prevent removal"
+        if not residue:
+            return
+        assert (PLUGIN / "plugin.json").is_file(), "Missing manifest after partial deletion"
+        assert not config_state()["plugins"][PLUGIN_ID]["enabled"]
+        if not FORCE_LOCK:
+            print("::warning title=First removal failed::Plugin disabled, package still present. "
+                  "Retrying in the same manager after shutdown.", flush=True)
+
+    assert app.poll() is None and u.GetForegroundWindow() == owner and title(owner) == "Plugin Manager"
+    assert not plugin_processes(app) and not streams
+    click(*REMOVE, settle=0)
+    try:
+        await_shutdown(app, tracked, "retry", removed=True)
+    finally:
+        save_window("retry", owner)
+    log(f"Retry removed {BACKEND} package in same app PID={app.pid}, forced_lock={FORCE_LOCK}")
+
+
+def reinstall(config, original):
+    # Do not seed plugin-config.json or connections.json again. Validate
+    # OxideTerm's native approval separately from saved direct-SSH preferences.
+    before = config_state()
+    assert PLUGIN_ID not in before.get("plugins", {})
+    prefs = before["storage"][PLUGIN_ID]["glassProfiles"]
+    assert prefs["autoDirect"] is FORCE_LOCK
+    assert prefs["hosts"]["Loopback"]["allowDirect"] is not FORCE_LOCK
+    assert not PLUGIN.exists()
+    with ZipFile(ZIP) as archive:
+        archive.extractall(PLUGIN)
+    starts = len(sampler_starts)
+    samples.clear()
+    app, hwnd = start_app()
+    click(176, 661)
+    time.sleep(1)
+    click(427, 520)
+    for _ in range(40):
+        if terminals and title(hwnd) == "Loopback":
+            break
+        time.sleep(.25)
+    assert terminals and title(hwnd) == "Loopback", title(hwnd)
+    time.sleep(7)
+    assert not plugin_processes(app) and not streams and not samples and len(sampler_starts) == starts
+    entry = config_state().get("plugins", {}).get(PLUGIN_ID, {})
+    assert not entry.get("approvedCapabilities")
+    log(f"Reinstalled {BACKEND}: active terminal, no approval, zero samples or monitoring logins for 7s")
+    manager(hwnd)
+    save_window("reinstall-disabled", hwnd)
+    click(*ENABLE)
+    time.sleep(2)
+    click(365, 46)
+    for _ in range(60):
+        if len(samples) >= 3 and streams:
+            break
+        time.sleep(.4)
+    assert len(samples) >= 3 and len(sampler_starts) == starts + 1, (len(samples), len(sampler_starts)-starts)
+    assert title(hwnd) == "Loopback" and samples[-1][1] == config["connections"][0]["port"]
+    tracked = verify_backend(app)
+    entry = config_state()["plugins"][PLUGIN_ID]
+    assert entry["enabled"] and "runtime.process.trusted" in entry["approvedCapabilities"], entry
+    assert config_state()["storage"][PLUGIN_ID]["glassProfiles"] == prefs
+    save_window("reinstall-active", hwnd)
+    manager(hwnd)
+    click(*DISABLE)
+    await_shutdown(app, tracked, "reinstall-disabled")
+    assert all(p.read_bytes() == before for p, before in original.items())
+    close(app)
+    scope = "global" if FORCE_LOCK else "per-host"
+    log(f"Reinstalled {BACKEND}: explicit re-enable restored {scope} direct SSH, three samples, keys unchanged")
 
 
 def lifecycle(config, app, owner, hud):
@@ -829,8 +956,9 @@ def lifecycle(config, app, owner, hud):
         time.sleep(0.4)
     assert streams and title(owner) == "Loopback"
     manager(owner)
-    direct = "--direct" in sys.argv
-    if LEGACY or (HOST == "2.6.0" and not direct):
+    if BACKEND:
+        tracked = verify_backend(app)
+    if LEGACY or (HOST == "2.6.0" and not DIRECT):
         # The stock remover does not join runtime deactivation before deletion.
         # Verify the process, its SSH children and the card are gone first.
         click(*DISABLE)
@@ -840,12 +968,15 @@ def lifecycle(config, app, owner, hud):
         assert streams and child.is_running()
     assert title(owner) == "Plugin Manager"
     log(f"Clicking Remove at {REMOVE}, active={child.is_running()}, streams={len(streams)}")
-    click(*REMOVE, settle=0)
-    try:
-        await_shutdown(app, tracked, "uninstall", removed=True)
-    finally:
-        time.sleep(.4)
-        save_window("uninstall", owner)
+    if DIRECT:
+        direct_removal(app, owner, tracked)
+    else:
+        click(*REMOVE, settle=0)
+        try:
+            await_shutdown(app, tracked, "uninstall", removed=True)
+        finally:
+            time.sleep(.4)
+            save_window("uninstall", owner)
     click(560 if LEGACY else 365, 46)
     assert title(owner) == "Loopback"
     type_key(ord("Z"))
@@ -865,6 +996,8 @@ def lifecycle(config, app, owner, hud):
     assert all(p.read_bytes() == before for p, before in original.items())
     close(app)
     log(f"{HOST}: live SSH, disable, resume, uninstall and restart passed. Terminal, profile, key and trust file preserved.")
+    if BACKEND:
+        reinstall(config, original)
 
 
 def test():
@@ -918,6 +1051,10 @@ def test():
     if not DETAILS:
         # This independent fixture simulates the user's one-time opt-in.
         prefs = {"hosts": {}, "autoDirect": True}
+        if BACKEND:
+            endpoint = {k: config["connections"][0][k] for k in ("host", "username", "port")}
+            prefs = {"hosts": {"Loopback": dict(endpoint, builtInSsh=BACKEND == "builtin",
+                                                 allowDirect=not FORCE_LOCK)}, "autoDirect": FORCE_LOCK}
         (DATA / "plugin-config.json").write_text(json.dumps({
             "version": 1, "storage": {PLUGIN_ID: {"glassProfiles": prefs}}
         }))
@@ -925,7 +1062,7 @@ def test():
     if "--disconnect" in sys.argv or LINK_LOSS:
         disconnect(app, owner, hud)
         return
-    if "--lifecycle" in sys.argv or "--direct" in sys.argv:
+    if "--lifecycle" in sys.argv or DIRECT:
         lifecycle(config, app, owner, hud)
         return
     split_hover(owner)
