@@ -857,6 +857,43 @@ fn require_endpoint_match() {
     assert!(!matches(&bad, &bad));
 }
 
+// OxideTerm may terminate this process without running Drop. Join a private
+// job before spawning OpenSSH so even a termination during spawn closes our
+// children. The OS closes the sole, non-inheritable handle at process exit.
+// Neither the OxideTerm parent nor independent SSH sessions are in this job.
+#[cfg(windows)]
+fn bind_ssh_lifetime() -> io::Result<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::sync::OnceLock;
+    use windows_sys::Win32::System::{JobObjects::*, Threading::GetCurrentProcess};
+
+    static JOB: OnceLock<io::Result<OwnedHandle>> = OnceLock::new();
+    // SAFETY: null security attributes create a non-inheritable handle, owned
+    // only after a successful call. The zeroed limit struct contains only
+    // numbers and the buffer stays valid for SetInformationJobObject.
+    let job = JOB.get_or_init(|| unsafe {
+        let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = OwnedHandle::from_raw_handle(handle);
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            std::ptr::addr_of!(limits).cast(),
+            std::mem::size_of_val(&limits) as u32,
+        ) == 0
+            || AssignProcessToJobObject(job.as_raw_handle(), GetCurrentProcess()) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(job)
+    });
+    job.as_ref().map(|_| ()).map_err(|e| e.kind().into())
+}
+
 fn ssh(cfg: &Value) -> io::Result<Command> {
     if !matches(cfg, cfg) {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -864,6 +901,7 @@ fn ssh(cfg: &Value) -> io::Result<Command> {
     #[cfg(windows)]
     let mut cmd = {
         use std::os::windows::process::CommandExt;
+        bind_ssh_lifetime()?;
         // Also covers disk scans. Never inherit the plugin installation directory.
         let system = crate::system_dir()?;
         let mut c = Command::new(system.join("OpenSSH/ssh.exe"));

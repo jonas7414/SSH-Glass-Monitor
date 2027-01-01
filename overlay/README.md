@@ -28,9 +28,15 @@ OxideTerm can confirm a change in memory even when its file is read-only. On Sto
 
 On polling hosts (2.2.5 and newer), a session snapshot expires after eight seconds without a fresh update. Three consecutive replies without a usable point pause sampling. Check Linux counters and use **Retry**.
 
-After approval, a visible SSH terminal can start a second login. Monitoring continues in the background when you switch tabs. The extra connection consumes bandwidth and can appear in server audit logs. Enable this native plugin only where separate, direct logins are allowed. **Stop** ends monitoring for that profile and keeps the terminal connected. To stop every monitor, disable SSH Glass in Plugin Manager. To remove it, **wait until oxide-hud.exe has exited** in Task Manager → Details, then use the trash icon. On 2.6.0 direct removal can race with shutdown. If removal fails, check that the plugin is disabled and the process has exited, then retry removal in Plugin Manager. **Stop** alone keeps the plugin process running. You do not need to delete your SSH keys, connections or OxideTerm settings.
+After approval, a visible SSH terminal can start a second login. Monitoring continues in the background when you switch tabs. The extra connection consumes bandwidth and can appear in server audit logs. Enable this native plugin only where separate, direct logins are allowed. **Stop** ends monitoring for that profile and leaves the terminal and plugin process running.
 
-**Removal and reinstallation** — SSH Glass and its OpenSSH children use the Windows system directory as their working directory. They do not store preferences there. This reduces directory locks, but 2.6.0 can still try to remove a running executable. Disable the plugin and wait for it and its own SSH processes to exit before removal. Leave unrelated SSH clients running. Reinstalling the same ID requires enabling the native plugin again. OxideTerm can retain global or per-host direct SSH preferences, so eligible monitors may resume after you enable it. To prevent that, turn off global access, use **Stop** on individually approved hosts and confirm the changes were saved before removal.
+**Removal and reinstallation**
+
+1. To prevent reuse of saved direct SSH approvals, turn off global access, use **Stop** on individually approved hosts and confirm the changes were saved.
+2. **Disable SSH Glass** in Plugin Manager. In Task Manager → Details, wait for `oxide-hud.exe` and its own `ssh.exe` children to exit before clicking the trash icon in Plugin Manager. Leave unrelated SSH connections running.
+3. OxideTerm 2.6.0 can start deleting files while the plugin is still running. If removal fails, confirm the plugin is disabled and its processes have exited, then retry in the same manager. Keep your SSH keys, connections and OxideTerm settings.
+
+Reinstalling the same ID requires enabling the native plugin again. OxideTerm can retain global or per-host direct SSH preferences, so eligible monitors may resume after you enable it.
 
 | Permission | What SSH Glass uses it for |
 | --- | --- |

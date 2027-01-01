@@ -31,8 +31,17 @@ u.GetWindowTextW.argtypes = (wt.HWND, wt.LPWSTR, ct.c_int)
 width, height = u.GetSystemMetrics(0), u.GetSystemMetrics(1)
 
 
+# GitHub only publishes ten notice annotations per step. Keep the complete
+# lifecycle together, including first failure, retry and re-approval evidence.
+observations = []
+
+
 def log(message):
-    print(f"::notice title=Test::{message}", flush=True)
+    if BACKEND:
+        observations.append(message)
+        print(message, flush=True)
+    else:
+        print(f"::notice title=Test::{message}", flush=True)
 
 
 def title(h):
@@ -838,6 +847,7 @@ def config_state():
 
 
 def direct_removal(app, owner, tracked):
+    import win32con
     import win32file
 
     assert title(u.GetForegroundWindow()) == "Plugin Manager" and owner == u.GetForegroundWindow()
@@ -846,7 +856,11 @@ def direct_removal(app, owner, tracked):
             # Deny deletion, not reads, of our isolated test directory and manifest.
             # Never touch a real installation or repair files between the clicks.
             for path in [PLUGIN, PLUGIN / "plugin.json"]:
-                handle = win32file.CreateFile(str(path), 0x80, 3, None, 3, 0x02000000, None)
+                handle = win32file.CreateFile(
+                    str(path), win32con.GENERIC_READ,
+                    win32con.FILE_SHARE_READ | win32con.FILE_SHARE_WRITE, None,
+                    win32con.OPEN_EXISTING, win32con.FILE_FLAG_BACKUP_SEMANTICS, None,
+                )
                 stack.callback(handle.Close)
         click(*REMOVE, settle=0)
         result = await_shutdown(app, tracked, "uninstall", removed=True, allow_residue=True)
@@ -936,6 +950,9 @@ def lifecycle(config, app, owner, hud):
     (child,) = plugin_processes(app)
     tracked = child.children() + [child]
     save_window("before-remove", owner)
+    if BACKEND:
+        tracked = verify_backend(app)
+        log(f"Before disable {[(p.pid, p.name()) for p in tracked]}")
     # Switching to the manager must not stop an active sample stream.
     count = len(samples)
     time.sleep(4)
@@ -1152,6 +1169,9 @@ if __name__ == "__main__":
             save_window("error", active)
         raise
     finally:
+        for i in range(0, len(observations), 3):
+            group = "%0A".join(item.replace("%", "%25") for item in observations[i:i+3])
+            print(f"::notice title=Test::{group}", flush=True)
         if LEGACY:
             import tempfile
 
