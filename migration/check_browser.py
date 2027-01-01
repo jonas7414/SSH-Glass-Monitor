@@ -50,7 +50,7 @@ def choose(conf, name="plugin-config.json"):
             "buffer": json.dumps(conf).encode(),
         }
     )
-    page.wait_for_function('!document.querySelector("#file").disabled')
+    page.locator("#file:enabled").wait_for(state="attached")
     return page.locator("#status").inner_text()
 
 
