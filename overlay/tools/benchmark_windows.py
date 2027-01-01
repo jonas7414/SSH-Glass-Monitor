@@ -115,10 +115,12 @@ async def run_mode(directory, mode, report):
 
     async def protocol():
         send("start", kind=dict(type="activate", manifest=MANIFEST, permissions=MANIFEST["permissions"]))
+        connected = False
         while line := await hud.stdout.readline():
             call = json.loads(line)["payload"]
             if legacy and call.get("requestId") == "start" and "result" in call:
                 assert "sessions.treeChanged" in subscriptions
+                connected = True
                 send("connected", kind=dict(type="sendEvent", event=dict(
                     name="sessions.treeChanged", payload=tree)))
             if call.get("type") == "registerContribution":
@@ -130,7 +132,7 @@ async def run_mode(directory, mode, report):
                     badges.add(expected_badge)
             if call.get("type") == "callHostApi":
                 requests[call["method"]] += 1
-                result = {"getTree": [] if legacy else tree, "getTokens": {}, "getVersion": host_version,
+                result = {"emit": {"emitted": True}, "getTree": [] if legacy and not connected else tree, "getTokens": {}, "getVersion": host_version,
                           "get": dict(opacity=65, hosts=hosts, autoDirect=True)}[call["method"]]
                 send(call["requestId"], result=dict(status="ok", value=result))
 
@@ -178,7 +180,7 @@ async def run_mode(directory, mode, report):
             tasks[1].result()
         assert requests["getVersion"] == 1
         if legacy:
-            assert requests["getTree"] == 1, "Legacy host queued background requests"
+            assert requests["getTree"] == 2 and requests["emit"] == 3, "Unexpected requests between events"
         else:
             assert requests["getTree"] >= 5 and "sessions.treeChanged" not in subscriptions
         assert expected_badge in badges, f"Missing status badge {expected_badge}"

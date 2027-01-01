@@ -52,14 +52,27 @@ impl Feed {
             .is_some_and(|t| now.duration_since(t) >= TreePoll::TTL)
     }
 
+    fn shown(shared: &Shared) -> HashSet<String> {
+        shared
+            .lock()
+            .unwrap()
+            .titles
+            .visible_profiles()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    pub fn remember_windows(&mut self, shared: &Shared) {
+        // The tab can close before the first timer tick after an event.
+        self.visible = Self::shown(shared);
+    }
+
     pub fn tick(&mut self, shared: &Shared, now: Instant) -> bool {
         if self.overdue(now) {
             self.replace(&Value::Null);
             return true;
         }
-        let state = shared.lock().unwrap();
-        let visible: HashSet<_> = state.titles.visible_profiles().map(str::to_owned).collect();
-        drop(state);
+        let visible = Self::shown(shared);
         for name in self.visible.difference(&visible) {
             self.missing.entry(name.clone()).or_insert(now);
         }
@@ -99,6 +112,7 @@ impl Feed {
             )?;
         }
         if name != Some(CHECK) {
+            self.seq += 1;
             settings::request(
                 &format!("recheck-{}", self.seq),
                 "events",
@@ -159,7 +173,7 @@ mod tests {
             state.titles.set_tree(&tree);
             state.titles.set_windows(vec!["one".into(), "two".into()]);
         }
-        feed.tick(&s, now);
+        feed.remember_windows(&s);
         s.lock().unwrap().titles.set_windows(vec!["two".into()]);
         assert!(!feed.tick(&s, now));
         assert!(feed.tick(&s, now + TreePoll::TTL));

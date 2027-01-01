@@ -8,12 +8,12 @@
 - Shortening a poll interval keeps a live SSH stream. A delayed reader still sees the final pause after three invalid replies.
 - The offline tool validates endpoints, disks, layouts and the 256 KiB storage limit before copying. It handles nested storage and ships with a separate checksum.
 - **Route blocked** pauses new logins for jump sessions, proxy rules and ambiguous SSH configurations, including Include and Match. The same checks apply to built-in SSH, Windows OpenSSH fallback and **Load disks**. Neither client inherits private routing settings from OxideTerm. Enable monitoring only where direct SSH is allowed.
-- The permission set is unchanged. The [privacy and permissions guide](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.22/README.md#before-enabling-automatic-monitoring) explains local key use, background traffic, optional login and process details, and saved preferences.
+- OxideTerm 2.0.13–2.2.4 receives one follow-up event when SSH Glass needs a fresh session list. The new `events.emit` permission sends a plugin-scoped notification without host data. **Refresh sessions** is available in Settings. A missing reply or unconfirmed window disappearance pauses sampling after an eight-second grace period. The [privacy and permissions guide](https://github.com/jonas7414/SSH-Glass-Monitor/blob/v0.2.22/README.md#before-enabling-automatic-monitoring) explains local key use, background traffic, optional login and process details, and saved preferences.
 - Both archives include third-party licenses. The source archive preserves Unix line endings in the remote sampler.
 
 ## Install or upgrade
 
-The minimum host is now **OxideTerm 2.0.13**. On Windows 2.0.10, disabling a plugin could leave its SSH connection running. Upgrade the host before installing. Older hosts may need a tab switch to refresh session information. Disable the plugin before uninstalling.
+The minimum host is now **OxideTerm 2.0.13**. On Windows 2.0.10, disabling a plugin could leave its SSH connection running. Upgrade the host before installing. In Plugin Manager, disable SSH Glass and wait for `oxide-hud.exe` to exit before uninstalling. Direct removal in 2.6.0 can start deleting files while the process is still running.
 
 **Moving from `io.github.oxide-hud`** (including the earlier v0.2.22 draft) — Disable the old plugin before enabling the new one. Keep the old plugin installed until you have verified the move. OxideTerm treats `io.github.ssh-glass-monitor` as a separate plugin with new permission approval. Without migration the list of stopped hosts is lost. Enabling automatic direct access could restart those monitors.
 

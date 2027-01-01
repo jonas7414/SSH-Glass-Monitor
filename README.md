@@ -17,7 +17,7 @@ _SSH Glass Monitor 0.2.8 for Windows, shown with a sample host and simulated rea
 
 ## OxideTerm compatibility
 
-v0.2.22 targets `>=2.0.13, <2.8.0`, including [stable OxideTerm 2.6.0](https://github.com/AnalyseDeCircuit/oxideterm/releases/tag/v2.6.0). Our Windows test on 2.0.10 found that sampling continued after disabling the plugin. Upgrade to 2.0.13 or later. On older event-driven hosts, switch tabs and return to the SSH terminal if the first session update is missing. Disable the plugin before uninstalling.
+v0.2.22 targets `>=2.0.13, <2.8.0`, including [stable OxideTerm 2.6.0](https://github.com/AnalyseDeCircuit/oxideterm/releases/tag/v2.6.0). Our Windows test on 2.0.10 found that sampling continued after disabling the plugin. Upgrade to 2.0.13 or later. Before uninstalling, disable SSH Glass in Plugin Manager and wait for `oxide-hud.exe` to exit.
 
 | OxideTerm | Settings layout |
 | --- | --- |
@@ -25,7 +25,7 @@ v0.2.22 targets `>=2.0.13, <2.8.0`, including [stable OxideTerm 2.6.0](https://g
 | 2.2.1–2.3.2 | Responsive columns with simplified labels |
 | 2.3.3–2.7.x | Full layout with hover text for shortened names and paths |
 
-On **2.0.13–2.2.4**, connection and tab changes trigger updates to the host list. After saving settings, return to the SSH tab so OxideTerm can confirm the change. Monitoring starts automatically for eligible direct sessions. The SSH poll interval and 30 FPS chart target are independent of the host version.
+On **2.0.13–2.2.4**, SSH Glass asks for a second snapshot after a connection or layout event. This catches changes made while OxideTerm was handling the previous event. **Refresh sessions** in SSH Glass Settings requests a new list manually. If a session check goes unanswered or the last visible window disappears without confirmation from OxideTerm, monitoring pauses after eight seconds, checked every two seconds. Return to the terminal and refresh sessions if needed. An idle legacy host cannot answer independent polls. If there is no event or visible title change at all, the plugin cannot detect the change until the next update. After saving settings, return to the SSH tab so OxideTerm can confirm the change. Monitoring starts automatically for eligible direct sessions. The SSH poll interval and 30 FPS chart target are independent of the host version.
 
 ## Before enabling automatic monitoring
 
@@ -37,10 +37,11 @@ OxideTerm can confirm a change in memory even when its file is read-only. On Sto
 
 On polling hosts (2.2.5 and newer), a session snapshot expires after eight seconds without a fresh update. Three consecutive replies without a usable point pause sampling. Check Linux counters and use **Retry**.
 
-After approval, a visible SSH terminal can start a second login. Monitoring continues in the background when you switch tabs. The extra connection consumes bandwidth and can appear in server audit logs. Enable this native plugin only where separate, direct logins are allowed. **Stop** ends monitoring for that profile and keeps the terminal connected. To stop every monitor, disable SSH Glass in Plugin Manager. To remove it, use the trash icon there. You do not need to delete your SSH keys, connections or OxideTerm settings.
+After approval, a visible SSH terminal can start a second login. Monitoring continues in the background when you switch tabs. The extra connection consumes bandwidth and can appear in server audit logs. Enable this native plugin only where separate, direct logins are allowed. **Stop** ends monitoring for that profile and keeps the terminal connected. To stop every monitor, disable SSH Glass in Plugin Manager. To remove it, **wait until oxide-hud.exe has exited** in Task Manager → Details, then use the trash icon. On 2.6.0 direct removal can race with shutdown. If removal fails, check that the plugin is disabled and the process has exited, then retry removal in Plugin Manager. **Stop** alone keeps the plugin process running. You do not need to delete your SSH keys, connections or OxideTerm settings.
 
 | Permission | What SSH Glass uses it for |
 | --- | --- |
+| `events.emit` | On 2.0.13–2.2.4, send a single plugin-scoped recheck notification with no session data after a host event. |
 | `sessions.read` | Read SSH node, parent, terminal and connection IDs, labels, addresses, ports and usernames to match active sessions. |
 | `ui.write` | Add the sidebar entry and settings tab. |
 | `plugin.settings.write` | Store `glassProfiles` in plugin storage, including saved endpoints, file paths, mounts, stopped profiles, display options and the last 100 customized layouts. |
@@ -206,6 +207,6 @@ OxideTerm beta.2 hides its saved key paths. A key available only in OxideTerm ca
 
 ## How it works
 
-The native Rust plugin requests `sessions.read`, `ui.write` and `plugin.settings.write` for session matching, controls and persistent plugin storage. Each eligible visible SSH node starts a separate monitoring connection that runs a fixed script at the selected interval. Keep the tab title identical to the profile name. The Monitor panel may stay closed.
+The native Rust plugin requests `sessions.read`, `events.emit`, `ui.write` and `plugin.settings.write` for session matching, legacy refresh, controls and persistent plugin storage. Each eligible visible SSH node starts a separate monitoring connection that runs a fixed script at the selected interval. Keep the tab title identical to the profile name. The Monitor panel may stay closed.
 
 We opened, detached and docked two terminals on stock Linux beta.2. A test bridge forwarded the plugin protocol to the Windows executable under Wine and mirrored the window count in a Win32 test host. One OpenSSH sampler read Linux metrics throughout. The test bridge is separate from the plugin. That detached-window test used a bridge. The Windows installer tests cover split panes in one window.

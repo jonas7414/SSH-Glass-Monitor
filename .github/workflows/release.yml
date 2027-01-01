@@ -110,6 +110,8 @@ jobs:
           unzip -q 'SSH-Glass-*-source.zip' -d source
           cd source
           cargo test --locked
+          cargo build --locked
+          python3 tools/legacy_protocol.py target/debug/oxide-hud
           cp THIRD_PARTY_NOTICES.txt ../packaged.txt
           python3 tools/notices.py
           cmp ../packaged.txt THIRD_PARTY_NOTICES.txt

@@ -19,6 +19,16 @@ def exercise(plugin, config, streams, samples, starts, incomplete, log):
     window.title(node["label"])
     window.geometry("600x360+60+80")
     window.update()
+    import legacy_protocol
+
+    try:
+        legacy_protocol.exercise(plugin / manifest["runtime"]["entry"], manifest, node,
+                                 log, window.update, (streams, samples, starts))
+    except Exception:
+        window.destroy()
+        raise
+    samples.clear()
+    starts.clear()
     local = tempfile.TemporaryDirectory()
     profile = Path(local.name) / "plugin-config.json"
     storage = {"hosts": {}, "autoDirect": True}

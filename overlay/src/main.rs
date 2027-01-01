@@ -498,6 +498,7 @@ fn run() -> io::Result<()> {
                 && feed.accept(id, r, Instant::now())
             {
                 update_monitors(&mut ui, &shared, &mut workers, &feed.tree)?;
+                feed.remember_windows(&shared);
             } else if poll.accept(id, Instant::now()) {
                 let tree = if r["status"] == "ok" {
                     &r["value"]
@@ -549,6 +550,7 @@ fn run() -> io::Result<()> {
                     && feed.refresh(Some(&k["event"]))?
                 {
                     update_monitors(&mut ui, &shared, &mut workers, &feed.tree)?;
+                    feed.remember_windows(&shared);
                 }
                 if k["event"]["name"] == "app.themeChanged" {
                     // A rapid second switch invalidates any older in-flight response.

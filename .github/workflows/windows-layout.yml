@@ -35,6 +35,14 @@ jobs:
             test: disconnect
             digest: *legacy
             trial: 3
+          - version: '2.0.13'
+            test: link-loss
+            digest: *legacy
+            trial: 1
+          - version: '2.0.13'
+            test: link-loss
+            digest: *legacy
+            trial: 2
           - version: '2.7.0-beta.4'
             test: lifecycle
             digest: 8646b1e3c2bf8f305aaab2e1a1974fabf04c15d69532d88bf84d0285ed2849cc

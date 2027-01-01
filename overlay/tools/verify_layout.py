@@ -46,7 +46,7 @@ def rect(h):
     return (r.left, r.top, r.right, r.bottom)
 
 
-def click(x, y, *, popup=None):
+def click(x, y, *, popup=None, settle=.4):
     u.SetCursorPos(x, y)
     if popup:
         # Moving away dismisses a tooltip on the next frame. Click immediately.
@@ -56,7 +56,7 @@ def click(x, y, *, popup=None):
     u.mouse_event(2, 0, 0, 0, 0)
     time.sleep(0.08)
     u.mouse_event(4, 0, 0, 0, 0)
-    time.sleep(0.4)
+    time.sleep(settle)
 
 
 HOST = os.environ.get("OXIDETERM_VERSION", "2.6.0")
@@ -72,7 +72,9 @@ streams = set()
 sampler_starts = []
 samples = []
 shells = []
-terminals = set()
+terminals = {}
+link_drops = {}
+LINK_LOSS = "--link-loss" in sys.argv
 reports = []
 DETAILS = "--details" in sys.argv
 # A hosted Windows runner has no Linux utmp database. Use reserved addresses
@@ -159,7 +161,11 @@ def setup_endpoint():
         if not process.command:
             received = []
             shells.append(received)
-            terminals.add(process)
+            if LINK_LOSS:
+                loop = asyncio.get_running_loop()
+                abort = process.channel.get_connection().abort
+                link_drops[process] = lambda: loop.call_soon_threadsafe(abort)
+            terminals[process] = received
             try:
                 process.stdout.write(
                     "Windows CI  |  SSH connection established\r\n"
@@ -180,7 +186,8 @@ def setup_endpoint():
                         # A new PTY size is normal during a desktop or window change.
                         continue
             finally:
-                terminals.discard(process)
+                terminals.pop(process, None)
+                link_drops.pop(process, None)
             return
         # Reject unrelated commands. The Windows runner provides the same
         # counter format as Linux /proc and df, measured at every real poll.
@@ -278,10 +285,34 @@ def save_window(name, hwnd):
 
 
 def start_app():
+    import win32gui
+    import win32process
+
     app = subprocess.Popen([EXE])
-    time.sleep(7)
-    hwnd = u.GetForegroundWindow()
-    assert title(hwnd) == "OxideTerm", (app.poll(), title(hwnd))
+
+    def find_window(handle, owned):
+        if (win32gui.IsWindowVisible(handle)
+                and win32process.GetWindowThreadProcessId(handle)[1] == app.pid
+                and title(handle) == "OxideTerm"):
+            owned.append(handle)
+        return True
+
+    # The hosted runner's console can still own focus during a cold launch.
+    # Never click a desktop coordinate until the actual application owns it.
+    started = time.monotonic()
+    while time.monotonic() - started < 30:
+        assert app.poll() is None, f"OxideTerm exited at startup: {app.returncode}"
+        owned = []
+        win32gui.EnumWindows(find_window, owned)
+        if owned:
+            hwnd = owned[0]
+            if u.GetForegroundWindow() != hwnd:
+                u.SetForegroundWindow(hwnd)
+            if u.GetForegroundWindow() == hwnd and time.monotonic() - started >= 7:
+                break
+        time.sleep(.25)
+    else:
+        raise AssertionError(f"No foreground OxideTerm for PID {app.pid}, matching windows={len(owned)}")
     u.MoveWindow(hwnd, 0, 0, 1024, 720, True)
     time.sleep(1)
     return app, hwnd
@@ -685,35 +716,49 @@ def local_import():
 
 
 def disconnect(app, owner, hud):
-    # A real middle click closes the SSH tab via the stock confirmation dialog.
-    # Do not disable or terminate the plugin, close SSH from the test peer,
-    # switch tabs or send synthetic tree events.
-    assert LEGACY and len(streams) == len(terminals) == len(sampler_starts) == 1
+    # Neither path closes the monitoring socket or disables the plugin.
+    assert LEGACY and len(streams) == len(sampler_starts) == 1
+    # Extra probe shells may exist. Track the PTY which receives user input.
+    click(427, 520)
+    type_key(ord("Y"))
+    for _ in range(20):
+        if any("y" in received for received in terminals.copy().values()):
+            break
+        time.sleep(.1)
+    (terminal,) = [pty for pty, received in terminals.copy().items() if "y" in received]
     (child,) = plugin_processes(app)
     save_window("connected", owner)
-    u.SetCursorPos(562, 46)
-    time.sleep(.2)
-    u.mouse_event(0x20, 0, 0, 0, 0)
-    time.sleep(.08)
-    u.mouse_event(0x40, 0, 0, 0, 0)
-    time.sleep(.65)
-    save_window("confirm-close", owner)
-    start = time.monotonic()
-    type_key(13)
+    if LINK_LOSS:
+        # Abort only the terminal transport at the loopback server. Its tab
+        # can remain visible. The monitoring login has a different socket.
+        start = time.monotonic()
+        link_drops[terminal]()
+    else:
+        # Middle click the tab and confirm in the stock close dialog.
+        u.SetCursorPos(562, 46)
+        time.sleep(.2)
+        u.mouse_event(0x20, 0, 0, 0, 0)
+        time.sleep(.08)
+        u.mouse_event(0x40, 0, 0, 0, 0)
+        time.sleep(.65)
+        save_window("confirm-close", owner)
+        start = time.monotonic()
+        type_key(13)
     for _ in range(120):
-        if not terminals and not streams and not u.IsWindowVisible(hud) and title(owner) != "Loopback":
+        if terminal not in terminals and not streams and not u.IsWindowVisible(hud) and (LINK_LOSS or title(owner) != "Loopback"):
             break
         time.sleep(.1)
     elapsed = time.monotonic() - start
-    log(f"Close after {elapsed:.3f}s: title={title(owner)}, terminals={len(terminals)}, "
+    action = "Link loss" if LINK_LOSS else "Close"
+    log(f"{action} after {elapsed:.3f}s: title={title(owner)}, terminals={len(terminals)}, "
         f"streams={len(streams)}, HUD visible={bool(u.IsWindowVisible(hud))}")
-    assert not terminals and title(owner) != "Loopback", "SSH terminal did not close"
+    assert terminal not in terminals and (LINK_LOSS or title(owner) != "Loopback"), "SSH terminal did not close"
     assert not streams, "monitor connection survived terminal closure"
     assert not u.IsWindowVisible(hud)
     count = len(samples)
     time.sleep(11)
     assert app.poll() is None and child.is_running() and plugin_processes(app) == [child]
-    assert len(samples) == count and len(sampler_starts) == 1 and not streams and not terminals
+    assert len(samples) == count and len(sampler_starts) == 1 and not streams and terminal not in terminals
     assert not u.IsWindowVisible(u.FindWindowW("OxideGlassV1", "SSH Glass"))
     save_window("disconnected", owner)
     log(f"{HOST} terminal and sampler closed. No samples or reconnects for 11s, PID {child.pid} still live.")
@@ -794,10 +839,11 @@ def lifecycle(config, app, owner, hud):
         assert streams and child.is_running()
     assert title(owner) == "Plugin Manager"
     log(f"Clicking Remove at {REMOVE}, active={child.is_running()}, streams={len(streams)}")
-    click(*REMOVE)
+    click(*REMOVE, settle=0)
     try:
         await_shutdown(app, tracked, "uninstall", removed=True)
     finally:
+        time.sleep(.4)
         save_window("uninstall", owner)
     click(560 if LEGACY else 365, 46)
     assert title(owner) == "Loopback"
@@ -837,6 +883,10 @@ def test():
         "onboardingCompleted": True,
         "onboardingDisclaimerAccepted": True,
     }
+    if LINK_LOSS:
+        # An intentional reconnect creates a new eligible session.
+        settings["reconnect"] = {"enabled": False, "maxAttempts": 5,
+                                 "baseDelayMs": 1000, "maxDelayMs": 15000}
     (DATA / "settings.json").write_text(json.dumps({"version": 1, "settings": settings}))
     if "--import" in sys.argv:
         local_import()
@@ -871,7 +921,7 @@ def test():
             "version": 1, "storage": {PLUGIN_ID: {"glassProfiles": prefs}}
         }))
     app, owner, hud = launch(config, True)
-    if "--disconnect" in sys.argv:
+    if "--disconnect" in sys.argv or LINK_LOSS:
         disconnect(app, owner, hud)
         return
     if "--lifecycle" in sys.argv or "--direct" in sys.argv:
